@@ -63,9 +63,10 @@ export class UserStoreService {
     tenantId?: string;
     branchId?: string;
   }) {
-    const scope = user.tenantId && user.branchId
-      ? { tenantId: user.tenantId, branchId: user.branchId }
-      : await this.resolveDefaultScope();
+    const scope =
+      user.tenantId && user.branchId
+        ? { tenantId: user.tenantId, branchId: user.branchId }
+        : await this.resolveDefaultScope();
     const tenantId = user.tenantId ?? scope.tenantId;
     const branchId = user.branchId ?? scope.branchId;
 

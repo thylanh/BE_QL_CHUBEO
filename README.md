@@ -56,6 +56,19 @@ Chỉ role `ADMIN` được quản lý người dùng/tài khoản:
   `User` module quản lý thông tin tài khoản người dùng và phân quyền. Các API này dùng `AuthGuard` và `Roles('ADMIN')` để kiểm soát quyền admin. Body đăng ký tài khoản bao gồm:
   Dữ liệu trả về gồm `id`, `username`, `name`, `role`, `status`, `email`, `phone` và `createdAt`. Khi cập nhật user, `password` là tùy chọn; nếu gửi thì phải dài tối thiểu 6 ký tự.
 
+### Branches
+
+Chạy `migrations/branch-management.sql` sau migration khởi tạo tenant/branch.
+Mọi API lấy tenant từ session đăng nhập; `tenantId` trong request body không được sử dụng.
+
+- `GET /api/branches` (ADMIN, MANAGER): danh sách chi nhánh trong tenant.
+- `GET /api/branches/:id` (ADMIN, MANAGER): chi tiết chi nhánh trong tenant.
+- `POST /api/branches` (ADMIN): tạo chi nhánh.
+- `PATCH /api/branches/:id` (ADMIN): cập nhật một phần thông tin.
+- `DELETE /api/branches/:id` (ADMIN): xóa nếu không có user/session đang tham chiếu.
+
+Body tạo chi nhánh: `{"code":"CN-02","name":"Chi nhánh 2","address":"...","phone":"...","managerName":"...","status":"ACTIVE","isHeadquarters":false}`. Mã chi nhánh không trùng trong cùng tenant; mỗi tenant chỉ có tối đa một trụ sở chính. `tableCount` và `employeeCount` chưa được trả về vì schema hiện tại chưa liên kết bàn/nhân viên với chi nhánh.
+
 ### Orders
 
 - `GET /api/orders/menu`
