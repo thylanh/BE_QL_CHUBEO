@@ -8,50 +8,93 @@ import {
   Patch,
   Post,
   Query,
+  Req,
   UseGuards,
 } from '@nestjs/common';
+import {
+  type AuthenticatedRequest,
+  TenantContextService,
+} from '../../shared/tenant-context';
 import { AuthGuard, Roles } from '../auth/auth.guard';
 import { MenuInput, MenuStoreService } from './menu.service';
 
 @Controller('menu')
 @UseGuards(AuthGuard)
 export class MenuController {
-  constructor(private readonly store: MenuStoreService) {}
-  @Get() list(@Query('active') active?: string) {
+  constructor(
+    private readonly store: MenuStoreService,
+    private readonly tenantContext: TenantContextService,
+  ) {}
+
+  @Get()
+  async list(
+    @Req() request: AuthenticatedRequest,
+    @Query('active') active?: string,
+    @Query('branchId') branchId?: string,
+  ) {
     if (active !== undefined && active !== 'true' && active !== 'false')
       throw new BadRequestException('active phải là true hoặc false');
-    return this.store.listMenuItems();
+    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const activeFilter = active === undefined ? undefined : active === 'true';
+    return this.store.listMenuItems(scope, activeFilter);
   }
-  @Get(':id') async get(@Param('id') id: string) {
-    const item = await this.store.getMenuItem(id);
+
+  @Get(':id')
+  async get(
+    @Param('id') id: string,
+    @Req() request: AuthenticatedRequest,
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const item = await this.store.getMenuItem(id, scope);
     if (!item) throw new BadRequestException('Không tìm thấy món');
     return item;
   }
-  @Post() @Roles('ADMIN', 'MANAGER') async create(
+
+  @Post()
+  @Roles('ADMIN', 'MANAGER')
+  async create(
     @Body() body: Partial<MenuInput> = {},
+    @Req() request: AuthenticatedRequest,
+    @Query('branchId') branchId?: string,
   ) {
-    return this.store.createMenuItem(validateMenuInput(body, false));
+    const scope = await this.tenantContext.resolveScope(request, branchId);
+    return this.store.createMenuItem(validateMenuInput(body, false), scope);
   }
-  @Patch(':id') @Roles('ADMIN', 'MANAGER') async update(
+
+  @Patch(':id')
+  @Roles('ADMIN', 'MANAGER')
+  async update(
     @Param('id') id: string,
+    @Req() request: AuthenticatedRequest,
     @Body() body: Partial<MenuInput> = {},
+    @Query('branchId') branchId?: string,
   ) {
+    const scope = await this.tenantContext.resolveScope(request, branchId);
     const item = await this.store.updateMenuItem(
       id,
       validateMenuInput(body, true),
+      scope,
     );
     if (!item) throw new BadRequestException('Không tìm thấy món');
     return item;
   }
-  @Delete(':id') @Roles('ADMIN', 'MANAGER') async remove(
+
+  @Delete(':id')
+  @Roles('ADMIN', 'MANAGER')
+  async remove(
     @Param('id') id: string,
+    @Req() request: AuthenticatedRequest,
+    @Query('branchId') branchId?: string,
   ) {
-    const item = await this.store.deleteMenuItem(id);
+    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const item = await this.store.deleteMenuItem(id, scope);
     if (!item)
       throw new BadRequestException('Không tìm thấy món đang hoạt động');
     return item;
   }
 }
+
 function validateMenuInput(
   body: Partial<MenuInput>,
   partial: boolean,

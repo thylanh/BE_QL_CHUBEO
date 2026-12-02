@@ -5,15 +5,20 @@ import {
   Delete,
   ForbiddenException,
   Get,
+  Headers,
   Param,
   Patch,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { Request } from 'express';
+import {
+  type AuthenticatedRequest,
+  TenantContextService,
+} from '../../shared/tenant-context';
 import { AuthGuard, Roles } from '../auth/auth.guard';
-import { User } from '../../shared/store.service';
+import { AuthService } from '../auth/auth.service';
 import {
   BranchesService,
   BranchStatus,
@@ -21,32 +26,80 @@ import {
   UpdateBranchInput,
 } from './branches.service';
 
-type AuthenticatedRequest = Request & { user: User };
-
 @Controller('branches')
 @UseGuards(AuthGuard)
 export class BranchesController {
-  constructor(private readonly branches: BranchesService) {}
+  constructor(
+    private readonly branches: BranchesService,
+    private readonly tenantContext: TenantContextService,
+    private readonly authService: AuthService,
+  ) {}
 
   @Get()
   @Roles('ADMIN', 'MANAGER')
   list(@Req() request: AuthenticatedRequest) {
-    return this.branches.list(getTenantId(request));
+    return this.branches.list(this.tenantContext.resolveTenantId(request));
+  }
+
+  @Get('summary')
+  @Roles('ADMIN')
+  summarizeAll(
+    @Req() request: AuthenticatedRequest,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.branches.summarizeAll(
+      this.tenantContext.resolveTenantId(request),
+      from,
+      to,
+    );
+  }
+
+  @Get(':id/summary')
+  @Roles('ADMIN', 'MANAGER')
+  summarizeOne(
+    @Param('id') id: string,
+    @Req() request: AuthenticatedRequest,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    if (request.user.role !== 'ADMIN' && request.user.branchId !== id) {
+      throw new ForbiddenException(
+        'Bạn không có quyền xem thống kê chi nhánh khác',
+      );
+    }
+    return this.branches.summarizeOne(
+      id,
+      this.tenantContext.resolveTenantId(request),
+      from,
+      to,
+    );
   }
 
   @Get(':id')
   @Roles('ADMIN', 'MANAGER')
   get(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
-    return this.branches.get(id, getTenantId(request));
+    return this.branches.get(id, this.tenantContext.resolveTenantId(request));
   }
 
   @Post()
   @Roles('ADMIN')
   create(@Body() body: unknown = {}, @Req() request: AuthenticatedRequest) {
     return this.branches.create(
-      getTenantId(request),
+      this.tenantContext.resolveTenantId(request),
       validateCreateInput(body),
     );
+  }
+
+  @Post(':id/switch')
+  @Roles('ADMIN')
+  switchBranch(
+    @Param('id') id: string,
+    @Req() request: AuthenticatedRequest,
+    @Headers('authorization') authorization?: string,
+  ) {
+    const token = authorization?.replace(/^Bearer\s+/i, '') ?? '';
+    return this.authService.switchBranch(token, request.user, id);
   }
 
   @Patch(':id')
@@ -58,7 +111,7 @@ export class BranchesController {
   ) {
     return this.branches.update(
       id,
-      getTenantId(request),
+      this.tenantContext.resolveTenantId(request),
       validateUpdateInput(body),
     );
   }
@@ -66,16 +119,11 @@ export class BranchesController {
   @Delete(':id')
   @Roles('ADMIN')
   delete(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
-    return this.branches.delete(id, getTenantId(request));
+    return this.branches.delete(
+      id,
+      this.tenantContext.resolveTenantId(request),
+    );
   }
-}
-
-function getTenantId(request: AuthenticatedRequest): string {
-  const tenantId = request.user.tenantId?.trim();
-  if (!tenantId) {
-    throw new ForbiddenException('Tài khoản chưa được gán doanh nghiệp');
-  }
-  return tenantId;
 }
 
 function validateCreateInput(body: unknown): CreateBranchInput {
@@ -85,6 +133,7 @@ function validateCreateInput(body: unknown): CreateBranchInput {
   const address = requiredString(values, 'address');
   const phone = requiredString(values, 'phone');
   const status = normalizeStatus(values.status);
+  const tableCount = normalizeTableCount(values.tableCount);
   const isHeadquarters = normalizeBoolean(values.isHeadquarters);
   const managerName = normalizeManagerName(values.managerName);
   return {
@@ -94,6 +143,7 @@ function validateCreateInput(body: unknown): CreateBranchInput {
     phone,
     ...(managerName === undefined ? {} : { managerName }),
     ...(status === undefined ? {} : { status }),
+    ...(tableCount === undefined ? {} : { tableCount }),
     ...(isHeadquarters === undefined ? {} : { isHeadquarters }),
   };
 }
@@ -111,6 +161,8 @@ function validateUpdateInput(body: unknown): UpdateBranchInput {
   }
   const status = normalizeStatus(values.status);
   if (status !== undefined) input.status = status;
+  const tableCount = normalizeTableCount(values.tableCount);
+  if (tableCount !== undefined) input.tableCount = tableCount;
   const isHeadquarters = normalizeBoolean(values.isHeadquarters);
   if (isHeadquarters !== undefined) input.isHeadquarters = isHeadquarters;
   return input;
@@ -148,6 +200,14 @@ function normalizeStatus(value: unknown): BranchStatus | undefined {
   if (value === undefined) return undefined;
   if (value !== 'ACTIVE' && value !== 'INACTIVE') {
     throw new BadRequestException('status phải là ACTIVE hoặc INACTIVE');
+  }
+  return value;
+}
+
+function normalizeTableCount(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+    throw new BadRequestException('tableCount phải là số nguyên không âm');
   }
   return value;
 }

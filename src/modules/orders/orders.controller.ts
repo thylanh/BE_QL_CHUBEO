@@ -11,9 +11,11 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { Request } from 'express';
+import {
+  type AuthenticatedRequest,
+  TenantContextService,
+} from '../../shared/tenant-context';
 import { AuthGuard, Roles } from '../auth/auth.guard';
-import { User } from '../../shared/store.service';
 import {
   CreateOrderInput,
   OrderPeriod,
@@ -21,32 +23,46 @@ import {
   OrdersStoreService,
 } from './orders.service';
 
-type AuthenticatedRequest = Request & { user: User };
-
 @Controller('orders')
 @UseGuards(AuthGuard)
 export class OrdersController {
-  constructor(private readonly store: OrdersStoreService) {}
+  constructor(
+    private readonly store: OrdersStoreService,
+    private readonly tenantContext: TenantContextService,
+  ) {}
 
   @Get()
-  list(@Query('period') period?: string) {
-    return this.store.listOrders(validateOrderPeriod(period));
+  async list(
+    @Req() request: AuthenticatedRequest,
+    @Query('period') period?: string,
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = await this.tenantContext.resolveScope(request, branchId);
+    return this.store.listOrders(validateOrderPeriod(period), scope);
   }
 
   @Get(':id/receipt')
-  receipt(@Param('id') id: string) {
-    return this.store.getOrderReceipt(id);
+  async receipt(
+    @Param('id') id: string,
+    @Req() request: AuthenticatedRequest,
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = await this.tenantContext.resolveScope(request, branchId);
+    return this.store.getOrderReceipt(id, scope);
   }
 
   @Post()
   @Roles('ADMIN', 'MANAGER', 'STAFF')
-  create(
+  async create(
     @Body() body: Partial<CreateOrderInput> = {},
     @Req() request: AuthenticatedRequest,
+    @Query('branchId') branchId?: string,
   ) {
+    const scope = await this.tenantContext.resolveScope(request, branchId);
     return this.store.createOrder(
       validateCreateOrderInput(body),
       request.user.id,
+      scope,
     );
   }
 
@@ -54,7 +70,9 @@ export class OrdersController {
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   async updateStatus(
     @Param('id') id: string,
+    @Req() request: AuthenticatedRequest,
     @Body() body: { status?: OrderStatus } = {},
+    @Query('branchId') branchId?: string,
   ) {
     const payload = body ?? {};
     const status = payload.status;
@@ -69,13 +87,12 @@ export class OrdersController {
       ].includes(status)
     )
       throw new BadRequestException('Trạng thái đơn hàng không hợp lệ');
-    const current = (await this.store.listOrders()).find(
-      (order) => order.id === id,
-    );
+    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const current = await this.store.getOrder(id, scope);
     if (!current) throw new BadRequestException('Không tìm thấy đơn hàng');
     if (current.status === 'CANCELLED' || current.status === 'COMPLETED')
       throw new ConflictException('Không thể thay đổi đơn đã kết thúc');
-    return this.store.updateOrderStatus(id, status);
+    return this.store.updateOrderStatus(id, status, scope);
   }
 }
 

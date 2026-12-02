@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../../shared/database.service';
+import { TenantScope } from '../../shared/tenant-context';
 
 export type AttendanceStatus = 'PRESENT' | 'LATE' | 'ABSENT' | 'LEAVE';
 
@@ -24,7 +25,7 @@ export interface AttendanceRecord {
 export class AttendanceService {
   constructor(private readonly database: DatabaseService) {}
 
-  async listAttendance(employeeId?: string) {
+  async listAttendance(employeeId: string | undefined, scope: TenantScope) {
     const tableName = await this.resolveTableName(
       'attendance',
       'employee_attendance',
@@ -43,10 +44,13 @@ export class AttendanceService {
                  a.created_at AS "createdAt",
                  a.updated_at AS "updatedAt"
           FROM employee_attendance a
-          WHERE ($1::uuid IS NULL OR a.employee_id = $1::uuid)
+          JOIN employees e ON e.id::text = a.employee_id::text
+          WHERE e.tenant_id = $1
+            AND e.branch_id = $2
+            AND ($3::uuid IS NULL OR a.employee_id = $3::uuid)
           ORDER BY a.work_date DESC, a.created_at DESC
         `,
-        [employeeId ?? null],
+        [scope.tenantId, scope.branchId, employeeId ?? null],
       );
 
       return result.rows.map((row) => this.mapAttendance(row));
@@ -54,26 +58,33 @@ export class AttendanceService {
 
     const result = await this.database.query<{ [key: string]: any }>(
       `
-        SELECT id, employee_id AS "employeeId",
-               check_in AS "checkIn",
-               check_out AS "checkOut",
-               total_minutes AS "totalMinutes",
-               status,
-               note,
-               created_at AS "createdAt",
-               updated_at AS "updatedAt"
-        FROM attendance
-        WHERE ($1::text IS NULL OR employee_id = $1::text)
-        ORDER BY check_in DESC NULLS LAST
+        SELECT a.id, a.employee_id AS "employeeId",
+               a.check_in AS "checkIn",
+               a.check_out AS "checkOut",
+               a.total_minutes AS "totalMinutes",
+               a.status,
+               a.note,
+               a.created_at AS "createdAt",
+               a.updated_at AS "updatedAt"
+        FROM attendance a
+        JOIN employees e ON e.id::text = a.employee_id::text
+        WHERE e.tenant_id = $1
+          AND e.branch_id = $2
+          AND ($3::text IS NULL OR a.employee_id::text = $3::text)
+        ORDER BY a.check_in DESC NULLS LAST
       `,
-      [employeeId ?? null],
+      [scope.tenantId, scope.branchId, employeeId ?? null],
     );
 
     return result.rows.map((row) => this.mapAttendance(row));
   }
 
-  async checkIn(employeeId: string, note?: string) {
-    const employee = await this.getEmployee(employeeId);
+  async checkIn(
+    employeeId: string,
+    note: string | undefined,
+    scope: TenantScope,
+  ) {
+    const employee = await this.getEmployee(employeeId, scope);
     const tableName = await this.resolveTableName(
       'attendance',
       'employee_attendance',
@@ -97,11 +108,13 @@ export class AttendanceService {
       await this.database.query(
         `
           INSERT INTO employee_attendance (
-            id, employee_id, work_date, check_in, check_out, hours_worked, status, note, created_at, updated_at
-          ) VALUES ($1, $2, $3, $4, NULL, 0, $5, $6, NOW(), NOW())
+            id, tenant_id, branch_id, employee_id, work_date, check_in, check_out, hours_worked, status, note, created_at, updated_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, NULL, 0, $7, $8, NOW(), NOW())
         `,
         [
           id,
+          scope.tenantId,
+          scope.branchId,
           employee.id,
           checkIn.toISOString().slice(0, 10),
           checkIn.toISOString(),
@@ -135,10 +148,18 @@ export class AttendanceService {
     await this.database.query(
       `
         INSERT INTO attendance (
-          id, employee_id, check_in, check_out, total_minutes, status, note, created_at, updated_at
-        ) VALUES ($1, $2, $3, NULL, 0, $4, $5, NOW(), NOW())
+          id, tenant_id, branch_id, employee_id, check_in, check_out, total_minutes, status, note, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, NULL, 0, $6, $7, NOW(), NOW())
       `,
-      [id, employee.id, checkIn.toISOString(), status, note?.trim() || null],
+      [
+        id,
+        scope.tenantId,
+        scope.branchId,
+        employee.id,
+        checkIn.toISOString(),
+        status,
+        note?.trim() || null,
+      ],
     );
 
     const result = await this.database.query<{ [key: string]: any }>(
@@ -149,7 +170,12 @@ export class AttendanceService {
     return this.mapAttendance(result.rows[0]);
   }
 
-  async checkOut(employeeId: string, note?: string) {
+  async checkOut(
+    employeeId: string,
+    note: string | undefined,
+    scope: TenantScope,
+  ) {
+    await this.getEmployee(employeeId, scope);
     const tableName = await this.resolveTableName(
       'attendance',
       'employee_attendance',
@@ -286,14 +312,16 @@ export class AttendanceService {
     return primary;
   }
 
-  private async getEmployee(employeeId: string) {
+  private async getEmployee(employeeId: string, scope: TenantScope) {
     const result = await this.database.query<{ id: string }>(
-      'SELECT id FROM employees WHERE id = $1',
-      [employeeId],
+      'SELECT id FROM employees WHERE id = $1 AND tenant_id = $2 AND branch_id = $3',
+      [employeeId, scope.tenantId, scope.branchId],
     );
 
     if (!result.rowCount) {
-      throw new NotFoundException('Không tìm thấy nhân viên');
+      throw new NotFoundException(
+        'Không tìm thấy nhân viên trong chi nhánh này',
+      );
     }
 
     return result.rows[0];
@@ -353,19 +381,22 @@ export class AttendanceService {
 
     return {
       id: this.toStringValue(row.id),
-      employeeId: this.toStringValue(row.employeeId),
-      checkIn: this.toIsoDate(row.checkIn),
-      checkOut: this.toIsoDate(row.checkOut),
+      employeeId: this.toStringValue(row.employeeId ?? row.employee_id),
+      checkIn: this.toIsoDate(row.checkIn ?? row.check_in),
+      checkOut: this.toIsoDate(row.checkOut ?? row.check_out),
       totalMinutes: Number(
-        this.toStringValue(row.totalMinutes ?? row.hours_worked ?? 0, '0'),
+        this.toStringValue(
+          row.totalMinutes ?? row.total_minutes ?? row.hours_worked ?? 0,
+          '0',
+        ),
       ),
       status: this.toStringValue(
         row.status ?? 'PRESENT',
         'PRESENT',
       ) as AttendanceStatus,
       note,
-      createdAt: this.toIsoDate(row.createdAt),
-      updatedAt: this.toIsoDate(row.updatedAt),
+      createdAt: this.toIsoDate(row.createdAt ?? row.created_at),
+      updatedAt: this.toIsoDate(row.updatedAt ?? row.updated_at),
     };
   }
 }

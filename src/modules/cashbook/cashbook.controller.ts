@@ -8,44 +8,50 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { Request } from 'express';
-import { AuthGuard, Roles } from '../auth/auth.guard';
-import { User } from '../../shared/store.service';
 import {
-  CashbookCategory,
-  CashbookService,
-  CashbookType,
-} from './cashbook.service';
-
-type AuthenticatedRequest = Request & { user: User };
+  type AuthenticatedRequest,
+  TenantContextService,
+} from '../../shared/tenant-context';
+import { AuthGuard, Roles } from '../auth/auth.guard';
+import { CashbookService } from './cashbook.service';
 
 @Controller('cashbook')
 @UseGuards(AuthGuard)
 export class CashbookController {
-  constructor(private readonly cashbook: CashbookService) {}
+  constructor(
+    private readonly cashbook: CashbookService,
+    private readonly tenantContext: TenantContextService,
+  ) {}
 
   @Get()
   @Roles('ADMIN', 'MANAGER')
-  list(
+  async list(
+    @Req() request: AuthenticatedRequest,
     @Query('type') type?: string,
     @Query('from') from?: string,
     @Query('to') to?: string,
+    @Query('branchId') branchId?: string,
   ) {
     if (type !== undefined && type !== 'INCOME' && type !== 'EXPENSE') {
       throw new BadRequestException('type phải là INCOME hoặc EXPENSE');
     }
-    return this.cashbook.list({
-      type: type as CashbookType | undefined,
-      from,
-      to,
-    });
+    const scope = await this.tenantContext.resolveScope(request, branchId);
+    return this.cashbook.list(
+      {
+        type,
+        from,
+        to,
+      },
+      scope,
+    );
   }
 
   @Post()
   @Roles('ADMIN', 'MANAGER')
-  create(
+  async create(
     @Body() body: Record<string, unknown> = {},
     @Req() request: AuthenticatedRequest,
+    @Query('branchId') branchId?: string,
   ) {
     const type = body.type;
     if (type !== 'INCOME' && type !== 'EXPENSE') {
@@ -89,10 +95,11 @@ export class CashbookController {
       throw new BadRequestException('note phải là chuỗi');
     }
 
+    const scope = await this.tenantContext.resolveScope(request, branchId);
     return this.cashbook.create(
       {
         type,
-        category: category as CashbookCategory,
+        category,
         description,
         amount,
         ...(typeof body.occurredAt === 'string'
@@ -103,6 +110,7 @@ export class CashbookController {
           : {}),
       },
       request.user.id,
+      scope,
     );
   }
 }

@@ -1,4 +1,4 @@
-﻿import { randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   Injectable,
@@ -6,11 +6,13 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { DatabaseService } from '../../shared/database.service';
+import { TenantScope } from '../../shared/tenant-context';
 
 export type CalendarColor = 'danger' | 'success' | 'warning' | 'primary';
 
 export interface CalendarEvent {
   id: string;
+  branchId?: string;
   title: string;
   start: string;
   end?: string;
@@ -31,6 +33,7 @@ export interface CreateCalendarInput {
 
 interface CalendarRow {
   id: string;
+  branchId?: string;
   title: string;
   start: string;
   end?: string | null;
@@ -43,7 +46,11 @@ export class CalendarStoreService {
 
   constructor(private readonly database: DatabaseService) {}
 
-  async list(from?: string, to?: string): Promise<CalendarEvent[]> {
+  async list(
+    from: string | undefined,
+    to: string | undefined,
+    scope: TenantScope,
+  ): Promise<CalendarEvent[]> {
     const startDate = parseDate(from, startOfMonth(new Date()));
     const endDate = parseDate(to, endOfMonth(new Date()));
     if (startDate > endDate) {
@@ -52,13 +59,20 @@ export class CalendarStoreService {
 
     const result = await this.database.query<CalendarRow>(
       `
-        SELECT id, title, start, "end", calendar
+        SELECT id, branch_id AS "branchId", title, start, "end", calendar
         FROM calendar_events
-        WHERE start <= $2
-          AND COALESCE("end", start) >= $1
+        WHERE tenant_id = $1
+          AND branch_id = $2
+          AND start <= $4
+          AND COALESCE("end", start) >= $3
         ORDER BY start ASC, id ASC
       `,
-      [formatDate(startDate), formatDate(endDate)],
+      [
+        scope.tenantId,
+        scope.branchId,
+        formatDate(startDate),
+        formatDate(endDate),
+      ],
     );
 
     return result.rows.map(mapRow);
@@ -66,16 +80,19 @@ export class CalendarStoreService {
 
   async create(
     input: Partial<CreateCalendarInput> = {},
+    scope: TenantScope,
   ): Promise<CalendarEvent> {
     const payload = validateEventInput(input);
     const result = await this.database.query<CalendarRow>(
       `
-        INSERT INTO calendar_events (id, title, start, "end", calendar)
-        VALUES ($1, $2, $3, $4, $5)
-        RETURNING id, title, start, "end", calendar
+        INSERT INTO calendar_events (id, tenant_id, branch_id, title, start, "end", calendar)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        RETURNING id, branch_id AS "branchId", title, start, "end", calendar
       `,
       [
         payload.id ?? randomUUID(),
+        scope.tenantId,
+        scope.branchId,
         payload.title,
         payload.start,
         payload.end ?? null,
@@ -88,10 +105,11 @@ export class CalendarStoreService {
   async update(
     id: string,
     input: Partial<CreateCalendarInput> = {},
+    scope: TenantScope,
   ): Promise<CalendarEvent> {
     const existing = await this.database.query<CalendarRow>(
-      'SELECT id, title, start, "end", calendar FROM calendar_events WHERE id = $1',
-      [id],
+      'SELECT id, branch_id AS "branchId", title, start, "end", calendar FROM calendar_events WHERE id = $1 AND tenant_id = $2 AND branch_id = $3',
+      [id, scope.tenantId, scope.branchId],
     );
 
     if (existing.rowCount === 0) {
@@ -112,15 +130,17 @@ export class CalendarStoreService {
     const result = await this.database.query<CalendarRow>(
       `
         UPDATE calendar_events
-        SET title = $2,
-            start = $3,
-            "end" = $4,
-            calendar = $5
-        WHERE id = $1
-        RETURNING id, title, start, "end", calendar
+        SET title = $4,
+            start = $5,
+            "end" = $6,
+            calendar = $7
+        WHERE id = $1 AND tenant_id = $2 AND branch_id = $3
+        RETURNING id, branch_id AS "branchId", title, start, "end", calendar
       `,
       [
         id,
+        scope.tenantId,
+        scope.branchId,
         payload.title,
         payload.start,
         payload.end ?? null,
@@ -131,14 +151,14 @@ export class CalendarStoreService {
     return mapRow(result.rows[0]);
   }
 
-  async delete(id: string): Promise<CalendarEvent> {
+  async delete(id: string, scope: TenantScope): Promise<CalendarEvent> {
     const result = await this.database.query<CalendarRow>(
       `
         DELETE FROM calendar_events
-        WHERE id = $1
-        RETURNING id, title, start, "end", calendar
+        WHERE id = $1 AND tenant_id = $2 AND branch_id = $3
+        RETURNING id, branch_id AS "branchId", title, start, "end", calendar
       `,
-      [id],
+      [id, scope.tenantId, scope.branchId],
     );
 
     if (result.rowCount === 0) {
@@ -234,6 +254,7 @@ function formatDate(date: Date): string {
 function mapRow(row: CalendarRow): CalendarEvent {
   return {
     id: row.id,
+    ...(row.branchId ? { branchId: row.branchId } : {}),
     title: row.title,
     start: row.start,
     ...(row.end ? { end: row.end } : {}),

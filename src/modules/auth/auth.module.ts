@@ -7,6 +7,6 @@ import { AuthStoreService } from './store.service';
 @Module({
   controllers: [AuthController],
   providers: [AuthStoreService, AuthService, AuthGuard],
-  exports: [AuthGuard, AuthStoreService],
+  exports: [AuthGuard, AuthStoreService, AuthService],
 })
 export class AuthModule {}

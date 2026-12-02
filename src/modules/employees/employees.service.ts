@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../../shared/database.service';
+import { TenantScope } from '../../shared/tenant-context';
 
 export type EmployeeStatus = 'ACTIVE' | 'INACTIVE' | 'RESIGNED';
 export type AttendanceStatus =
@@ -20,6 +21,7 @@ export interface EmployeeUserRef {
 
 export interface Employee {
   id: string;
+  branchId?: string;
   userId?: string | null;
   code: string;
   fullName: string;
@@ -89,11 +91,10 @@ export interface EmployeePayroll {
 export class EmployeesService {
   constructor(private readonly database: DatabaseService) {}
 
-  async listEmployees() {
-    const result = await this.database.query<
-      Employee & { user_name?: string }
-    >(`
-      SELECT e.id, e.user_id AS "userId", e.code, e.full_name AS "fullName",
+  async listEmployees(scope: TenantScope) {
+    const result = await this.database.query<Employee & { user_name?: string }>(
+      `
+      SELECT e.id, e.branch_id AS "branchId", e.user_id AS "userId", e.code, e.full_name AS "fullName",
              e.email, e.phone, e.department, e.position,
              e.hire_date AS "hireDate", e.status, e.base_salary AS "baseSalary",
              e.note, e.created_at AS "createdAt", e.updated_at AS "updatedAt",
@@ -101,16 +102,19 @@ export class EmployeesService {
              u.role AS "user.role", u.active AS "user.active"
       FROM employees e
       LEFT JOIN users u ON u.id = e.user_id
+      WHERE e.tenant_id = $1 AND e.branch_id = $2
       ORDER BY e.full_name ASC
-    `);
+    `,
+      [scope.tenantId, scope.branchId],
+    );
 
     return result.rows.map((row) => this.mapEmployee(row));
   }
 
-  async getEmployee(id: string) {
+  async getEmployee(id: string, scope: TenantScope) {
     const result = await this.database.query<Employee & { user_name?: string }>(
       `
-      SELECT e.id, e.user_id AS "userId", e.code, e.full_name AS "fullName",
+      SELECT e.id, e.branch_id AS "branchId", e.user_id AS "userId", e.code, e.full_name AS "fullName",
              e.email, e.phone, e.department, e.position,
              e.hire_date AS "hireDate", e.status, e.base_salary AS "baseSalary",
              e.note, e.created_at AS "createdAt", e.updated_at AS "updatedAt",
@@ -118,9 +122,9 @@ export class EmployeesService {
              u.role AS "user.role", u.active AS "user.active"
       FROM employees e
       LEFT JOIN users u ON u.id = e.user_id
-      WHERE e.id = $1
+      WHERE e.id = $1 AND e.tenant_id = $2 AND e.branch_id = $3
     `,
-      [id],
+      [id, scope.tenantId, scope.branchId],
     );
 
     const employee = result.rows[0];
@@ -128,7 +132,7 @@ export class EmployeesService {
     return this.mapEmployee(employee);
   }
 
-  async createEmployee(input: CreateEmployeeInput) {
+  async createEmployee(input: CreateEmployeeInput, scope: TenantScope) {
     const fullName = input.fullName?.trim();
     if (!fullName) {
       throw new BadRequestException('Tên nhân viên là bắt buộc');
@@ -145,8 +149,8 @@ export class EmployeesService {
     const userId = input.userId ?? null;
     if (userId) {
       const userExists = await this.database.query(
-        'SELECT id FROM users WHERE id = $1',
-        [userId],
+        'SELECT id FROM users WHERE id = $1 AND tenant_id = $2',
+        [userId, scope.tenantId],
       );
       if (!userExists.rowCount) {
         throw new BadRequestException('Tài khoản đăng nhập không tồn tại');
@@ -158,11 +162,13 @@ export class EmployeesService {
 
     await this.database.query(
       `INSERT INTO employees (
-        id, user_id, code, full_name, email, phone, department, position,
+        id, tenant_id, branch_id, user_id, code, full_name, email, phone, department, position,
         hire_date, status, base_salary, note, created_at, updated_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW(), NOW())`,
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW(), NOW())`,
       [
         id,
+        scope.tenantId,
+        scope.branchId,
         userId,
         code,
         fullName,
@@ -177,11 +183,15 @@ export class EmployeesService {
       ],
     );
 
-    return this.getEmployee(id);
+    return this.getEmployee(id, scope);
   }
 
-  async updateEmployee(id: string, input: UpdateEmployeeInput) {
-    const current = await this.getEmployee(id);
+  async updateEmployee(
+    id: string,
+    input: UpdateEmployeeInput,
+    scope: TenantScope,
+  ) {
+    const current = await this.getEmployee(id, scope);
     if (!current) throw new NotFoundException('Không tìm thấy nhân viên');
 
     const fullName = input.fullName?.trim() ?? current.fullName;
@@ -195,8 +205,8 @@ export class EmployeesService {
     const userId = input.userId ?? current.userId ?? null;
     if (userId) {
       const userExists = await this.database.query(
-        'SELECT id FROM users WHERE id = $1',
-        [userId],
+        'SELECT id FROM users WHERE id = $1 AND tenant_id = $2',
+        [userId, scope.tenantId],
       );
       if (!userExists.rowCount) {
         throw new BadRequestException('Tài khoản đăng nhập không tồn tại');
@@ -220,7 +230,7 @@ export class EmployeesService {
         base_salary = $11,
         note = $12,
         updated_at = NOW()
-      WHERE id = $1`,
+      WHERE id = $1 AND tenant_id = $13 AND branch_id = $14`,
       [
         id,
         userId,
@@ -234,21 +244,31 @@ export class EmployeesService {
         status,
         baseSalary,
         input.note?.trim() ?? current.note ?? null,
+        scope.tenantId,
+        scope.branchId,
       ],
     );
 
-    return this.getEmployee(id);
+    return this.getEmployee(id, scope);
   }
 
-  async deleteEmployee(id: string) {
-    const current = await this.getEmployee(id);
+  async deleteEmployee(id: string, scope: TenantScope) {
+    const current = await this.getEmployee(id, scope);
     if (!current) throw new NotFoundException('Không tìm thấy nhân viên');
 
-    await this.database.query('DELETE FROM employees WHERE id = $1', [id]);
+    await this.database.query(
+      'DELETE FROM employees WHERE id = $1 AND tenant_id = $2 AND branch_id = $3',
+      [id, scope.tenantId, scope.branchId],
+    );
     return { message: 'Đã xóa hồ sơ nhân viên', id };
   }
 
-  async listAttendance(employeeId?: string, from?: string, to?: string) {
+  async listAttendance(
+    employeeId: string | undefined,
+    from: string | undefined,
+    to: string | undefined,
+    scope: TenantScope,
+  ) {
     const result = await this.database.query<
       EmployeeAttendance & { employee_name?: string }
     >(
@@ -258,13 +278,21 @@ export class EmployeesService {
              a.check_out AS "checkOut", a.hours_worked AS "hoursWorked",
              a.status, a.note, a.created_at AS "createdAt", a.updated_at AS "updatedAt"
       FROM employee_attendance a
-      LEFT JOIN employees e ON e.id = a.employee_id
-      WHERE ($1::uuid IS NULL OR a.employee_id = $1::uuid)
-        AND ($2::date IS NULL OR a.work_date >= $2::date)
-        AND ($3::date IS NULL OR a.work_date <= $3::date)
+      JOIN employees e ON e.id = a.employee_id
+      WHERE e.tenant_id = $1
+        AND e.branch_id = $2
+        AND ($3::uuid IS NULL OR a.employee_id = $3::uuid)
+        AND ($4::date IS NULL OR a.work_date >= $4::date)
+        AND ($5::date IS NULL OR a.work_date <= $5::date)
       ORDER BY a.work_date DESC, a.created_at DESC
     `,
-      [employeeId ?? null, from ?? null, to ?? null],
+      [
+        scope.tenantId,
+        scope.branchId,
+        employeeId ?? null,
+        from ?? null,
+        to ?? null,
+      ],
     );
 
     return result.rows.map((row) => ({
@@ -282,15 +310,18 @@ export class EmployeesService {
     }));
   }
 
-  async markAttendance(input: {
-    employeeId: string;
-    workDate?: string;
-    checkIn?: string;
-    checkOut?: string;
-    status?: AttendanceStatus;
-    note?: string;
-  }) {
-    const employee = await this.getEmployee(input.employeeId);
+  async markAttendance(
+    input: {
+      employeeId: string;
+      workDate?: string;
+      checkIn?: string;
+      checkOut?: string;
+      status?: AttendanceStatus;
+      note?: string;
+    },
+    scope: TenantScope,
+  ) {
+    const employee = await this.getEmployee(input.employeeId, scope);
     if (!employee) throw new NotFoundException('Không tìm thấy nhân viên');
 
     const workDate = input.workDate ?? new Date().toISOString().slice(0, 10);
@@ -338,6 +369,7 @@ export class EmployeesService {
         input.employeeId,
         workDate,
         workDate,
+        scope,
       );
       return updated[0];
     }
@@ -345,17 +377,19 @@ export class EmployeesService {
     const id = randomUUID();
     await this.database.query(
       `INSERT INTO employee_attendance (
-        id, employee_id, work_date, check_in, check_out, hours_worked, status, note, created_at, updated_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())`,
+        id, tenant_id, branch_id, employee_id, work_date, check_in, check_out, hours_worked, status, note, created_at, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW())`,
       [
         id,
+        scope.tenantId,
+        scope.branchId,
         input.employeeId,
         workDate,
         checkIn,
         checkOut,
         hoursWorked,
         status,
-        input.note?.trim() ?? null,
+        input.note?.trim() || null,
       ],
     );
 
@@ -363,11 +397,17 @@ export class EmployeesService {
       input.employeeId,
       workDate,
       workDate,
+      scope,
     );
     return result[0];
   }
 
-  async listPayrolls(employeeId?: string, from?: string, to?: string) {
+  async listPayrolls(
+    employeeId: string | undefined,
+    from: string | undefined,
+    to: string | undefined,
+    scope: TenantScope,
+  ) {
     const result = await this.database.query<
       EmployeePayroll & { employee_name?: string }
     >(
@@ -379,13 +419,21 @@ export class EmployeesService {
              p.allowance, p.deduction, p.total_salary AS "totalSalary",
              p.status, p.paid_at AS "paidAt", p.created_at AS "createdAt", p.updated_at AS "updatedAt"
       FROM employee_payrolls p
-      LEFT JOIN employees e ON e.id = p.employee_id
-      WHERE ($1::uuid IS NULL OR p.employee_id = $1::uuid)
-        AND ($2::date IS NULL OR p.period_start >= $2::date)
-        AND ($3::date IS NULL OR p.period_end <= $3::date)
+      JOIN employees e ON e.id = p.employee_id
+      WHERE e.tenant_id = $1
+        AND e.branch_id = $2
+        AND ($3::uuid IS NULL OR p.employee_id = $3::uuid)
+        AND ($4::date IS NULL OR p.period_start >= $4::date)
+        AND ($5::date IS NULL OR p.period_end <= $5::date)
       ORDER BY p.period_end DESC, p.created_at DESC
     `,
-      [employeeId ?? null, from ?? null, to ?? null],
+      [
+        scope.tenantId,
+        scope.branchId,
+        employeeId ?? null,
+        from ?? null,
+        to ?? null,
+      ],
     );
 
     return result.rows.map((row) => ({
@@ -418,8 +466,9 @@ export class EmployeesService {
       overtimeHours?: number;
       paid?: boolean;
     },
+    scope: TenantScope,
   ) {
-    const employee = await this.getEmployee(employeeId);
+    const employee = await this.getEmployee(employeeId, scope);
     if (!employee) throw new NotFoundException('Không tìm thấy nhân viên');
 
     const periodStart =
@@ -462,12 +511,14 @@ export class EmployeesService {
 
     await this.database.query(
       `INSERT INTO employee_payrolls (
-        id, employee_id, period_start, period_end, base_salary, working_days,
+        id, tenant_id, branch_id, employee_id, period_start, period_end, base_salary, working_days,
         attendance_days, overtime_hours, allowance, deduction, total_salary,
         status, paid_at, created_at, updated_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW())`,
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW(), NOW())`,
       [
         id,
+        scope.tenantId,
+        scope.branchId,
         employeeId,
         periodStart,
         periodEnd,
@@ -487,6 +538,7 @@ export class EmployeesService {
       employeeId,
       periodStart,
       periodEnd,
+      scope,
     );
     return payrolls[0];
   }
@@ -510,6 +562,7 @@ export class EmployeesService {
       : null;
     return {
       id: row.id,
+      ...(row.branchId ? { branchId: row.branchId } : {}),
       userId: row.userId ?? null,
       code: row.code,
       fullName: row.fullName,

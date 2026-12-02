@@ -44,30 +44,41 @@ Chỉ role `ADMIN` được quản lý người dùng/tài khoản:
 
 ### Auth
 
-- `POST /api/auth/login`
+- `POST /api/auth/login` (tùy chọn `branchId` cho `ADMIN`)
+- `GET /api/auth/me` (thông tin user, `tenantId`, `branchId`, `branch` hiện tại)
+- `POST /api/auth/switch-branch` (`ADMIN`, body `{ "branchId": "..." }` để chuyển chi nhánh đang làm việc của session)
 - `POST /api/auth/logout`
 
 ### User
 
-- `GET /api/users` (ADMIN)
-- `POST /api/users/register` (ADMIN)
-- `PATCH /api/users/:id` (ADMIN)
+- `GET /api/users?branchId=` (ADMIN, lọc theo tenant và tùy chọn theo chi nhánh)
+- `POST /api/users/register` (ADMIN, hỗ trợ `branchId`)
+- `PATCH /api/users/:id` (ADMIN, hỗ trợ đổi `branchId`)
 - `DELETE /api/users/:id` (ADMIN)
   `User` module quản lý thông tin tài khoản người dùng và phân quyền. Các API này dùng `AuthGuard` và `Roles('ADMIN')` để kiểm soát quyền admin. Body đăng ký tài khoản bao gồm:
   Dữ liệu trả về gồm `id`, `username`, `name`, `role`, `status`, `email`, `phone` và `createdAt`. Khi cập nhật user, `password` là tùy chọn; nếu gửi thì phải dài tối thiểu 6 ký tự.
 
 ### Branches
 
-Chạy `migrations/branch-management.sql` sau migration khởi tạo tenant/branch.
+Chạy `migrations/branch-management.sql` rồi `migrations/branch-isolation.sql` sau migration khởi tạo tenant/branch.
 Mọi API lấy tenant từ session đăng nhập; `tenantId` trong request body không được sử dụng.
 
-- `GET /api/branches` (ADMIN, MANAGER): danh sách chi nhánh trong tenant.
+- `GET /api/branches` (ADMIN, MANAGER): danh sách chi nhánh trong tenant (kèm `tableCount`, `employeeCount`).
+- `GET /api/branches/summary?from=YYYY-MM-DD&to=YYYY-MM-DD` (ADMIN): tổng hợp riêng biệt doanh thu, đơn hàng, tồn kho, thu chi, thực đơn và nhân sự của từng chi nhánh trong tenant.
+- `GET /api/branches/:id/summary?from=YYYY-MM-DD&to=YYYY-MM-DD` (ADMIN, MANAGER): tổng hợp riêng của chi nhánh `:id` (`MANAGER` chỉ xem được chi nhánh của mình).
 - `GET /api/branches/:id` (ADMIN, MANAGER): chi tiết chi nhánh trong tenant.
 - `POST /api/branches` (ADMIN): tạo chi nhánh.
+- `POST /api/branches/:id/switch` (ADMIN): chuyển session hiện tại sang thao tác trên chi nhánh `:id`.
 - `PATCH /api/branches/:id` (ADMIN): cập nhật một phần thông tin.
-- `DELETE /api/branches/:id` (ADMIN): xóa nếu không có user/session đang tham chiếu.
+- `DELETE /api/branches/:id` (ADMIN): xóa nếu không có tài khoản, phiên đăng nhập hoặc dữ liệu nghiệp vụ liên quan.
 
-Body tạo chi nhánh: `{"code":"CN-02","name":"Chi nhánh 2","address":"...","phone":"...","managerName":"...","status":"ACTIVE","isHeadquarters":false}`. Mã chi nhánh không trùng trong cùng tenant; mỗi tenant chỉ có tối đa một trụ sở chính. `tableCount` và `employeeCount` chưa được trả về vì schema hiện tại chưa liên kết bàn/nhân viên với chi nhánh.
+Body tạo chi nhánh: `{"code":"CN-02","name":"Chi nhánh 2","address":"...","phone":"...","managerName":"...","status":"ACTIVE","tableCount":12,"isHeadquarters":false}`. Mã chi nhánh không trùng trong cùng tenant; mỗi tenant chỉ có tối đa một trụ sở chính.
+
+### Cô lập dữ liệu theo chi nhánh
+
+Tất cả các module nghiệp vụ (`orders`, `reports`, `menu`, `inventory`, `cashbook`, `employees`, `attendance`, `payroll`, `calendar`) đều tự động cô lập dữ liệu theo `(tenantId, branchId)` từ session hiện tại:
+- `MANAGER` và `STAFF` chỉ đọc/ghi được dữ liệu thuộc chi nhánh của mình.
+- `ADMIN` có thể chuyển chi nhánh qua `POST /api/auth/switch-branch` (hoặc `POST /api/branches/:id/switch`), hoặc truyền `?branchId=<id>` / header `x-branch-id: <id>` để thao tác riêng trên từng chi nhánh.
 
 ### Orders
 

@@ -10,9 +10,12 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { Request } from 'express';
+import {
+  type AuthenticatedRequest,
+  TenantContextService,
+  TenantScope,
+} from '../../shared/tenant-context';
 import { AuthGuard, Roles } from '../auth/auth.guard';
-import { User } from '../../shared/store.service';
 import {
   InventoryInput,
   InventoryMovementInput,
@@ -20,89 +23,131 @@ import {
   InventoryTransactionFilters,
 } from './inventory.service';
 
-type AuthenticatedRequest = Request & { user: User };
-
 @Controller('inventory')
 @UseGuards(AuthGuard)
 export class InventoryController {
-  constructor(private readonly store: InventoryStoreService) {}
+  constructor(
+    private readonly store: InventoryStoreService,
+    private readonly tenantContext: TenantContextService,
+  ) {}
 
   @Get()
-  async list() {
-    return (await this.store.listInventory()).map((item) => ({
+  async list(
+    @Req() request: AuthenticatedRequest,
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = await this.tenantContext.resolveScope(request, branchId);
+    return (await this.store.listInventory(scope)).map((item) => ({
       ...item,
       lowStock: item.quantity <= item.minQuantity,
     }));
   }
 
+  @Get('summary')
+  async summary(
+    @Req() request: AuthenticatedRequest,
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = await this.tenantContext.resolveScope(request, branchId);
+    return this.store.getInventorySummary(scope);
+  }
+
   @Get('transactions/summary')
   @Roles('ADMIN', 'MANAGER')
-  summarizeTransactions(
+  async summarizeTransactions(
+    @Req() request: AuthenticatedRequest,
     @Query('inventoryItemId') inventoryItemId?: string,
     @Query('type') type?: string,
     @Query('from') from?: string,
     @Query('to') to?: string,
+    @Query('branchId') branchId?: string,
   ) {
+    const scope = await this.tenantContext.resolveScope(request, branchId);
     return this.store.summarizeTransactions(
       validateTransactionFilters({ inventoryItemId, type, from, to }),
+      scope,
     );
   }
 
   @Get('transactions')
   @Roles('ADMIN', 'MANAGER')
-  listTransactions(
+  async listTransactions(
+    @Req() request: AuthenticatedRequest,
     @Query('inventoryItemId') inventoryItemId?: string,
     @Query('type') type?: string,
     @Query('from') from?: string,
     @Query('to') to?: string,
+    @Query('branchId') branchId?: string,
   ) {
+    const scope = await this.tenantContext.resolveScope(request, branchId);
     return this.store.listTransactions(
       validateTransactionFilters({ inventoryItemId, type, from, to }),
+      scope,
     );
   }
 
   @Post()
   @Roles('ADMIN', 'MANAGER')
-  async create(@Body() body: Partial<InventoryInput> = {}) {
+  async create(
+    @Body() body: Partial<InventoryInput> = {},
+    @Req() request: AuthenticatedRequest,
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = await this.tenantContext.resolveScope(request, branchId);
     const item = await this.store.createInventoryItem(
       validateInventoryInput(body, false),
+      scope,
     );
     return { ...item, lowStock: item.quantity <= item.minQuantity };
   }
 
   @Get(':id')
-  async get(@Param('id') id: string) {
-    const item = await this.store.getInventoryItem(id);
+  async get(
+    @Param('id') id: string,
+    @Req() request: AuthenticatedRequest,
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const item = await this.store.getInventoryItem(id, scope);
     if (!item) throw new BadRequestException('Không tìm thấy nguyên liệu');
     return { ...item, lowStock: item.quantity <= item.minQuantity };
   }
 
   @Delete(':id')
   @Roles('ADMIN', 'MANAGER')
-  async remove(@Param('id') id: string) {
-    const item = await this.store.deleteInventoryItem(id);
+  async remove(
+    @Param('id') id: string,
+    @Req() request: AuthenticatedRequest,
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const item = await this.store.deleteInventoryItem(id, scope);
     if (!item) throw new BadRequestException('Không tìm thấy nguyên liệu');
     return { ...item, lowStock: item.quantity <= item.minQuantity };
   }
 
   @Post(':id/stock-in')
   @Roles('ADMIN', 'MANAGER')
-  stockIn(
+  async stockIn(
     @Param('id') id: string,
     @Req() request: AuthenticatedRequest,
     @Body() body: Record<string, unknown> = {},
+    @Query('branchId') branchId?: string,
   ) {
-    return this.moveStock(id, body, 'IN', request.user.id);
+    const scope = await this.tenantContext.resolveScope(request, branchId);
+    return this.moveStock(id, body, 'IN', request.user.id, scope);
   }
 
   @Post(':id/stock-out')
   @Roles('ADMIN', 'MANAGER')
-  stockOut(
+  async stockOut(
     @Param('id') id: string,
     @Req() request: AuthenticatedRequest,
     @Body() body: Record<string, unknown> = {},
+    @Query('branchId') branchId?: string,
   ) {
-    return this.moveStock(id, body, 'OUT', request.user.id);
+    const scope = await this.tenantContext.resolveScope(request, branchId);
+    return this.moveStock(id, body, 'OUT', request.user.id, scope);
   }
 
   private async moveStock(
@@ -110,6 +155,7 @@ export class InventoryController {
     body: Record<string, unknown> | null,
     type: 'IN' | 'OUT',
     createdBy: string,
+    scope: TenantScope,
   ) {
     const input = validateStockMovement(body ?? {}, type === 'IN');
     const result = await this.store.createStockTransaction(
@@ -117,6 +163,7 @@ export class InventoryController {
       type,
       input,
       createdBy,
+      scope,
     );
 
     return {

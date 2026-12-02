@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../../shared/database.service';
+import { TenantScope } from '../../shared/tenant-context';
 
 export interface PayrollRecord {
   id: string;
@@ -21,7 +22,11 @@ export interface PayrollRecord {
 export class PayrollService {
   constructor(private readonly database: DatabaseService) {}
 
-  async listPayroll(employeeId: string | undefined, month: string) {
+  async listPayroll(
+    employeeId: string | undefined,
+    month: string,
+    scope: TenantScope,
+  ) {
     const monthStart = `${month}-01`;
     const tableName = await this.resolveTableName(
       'payroll',
@@ -40,15 +45,18 @@ export class PayrollService {
                  p.created_at AS "createdAt",
                  p.updated_at AS "updatedAt"
           FROM employee_payrolls p
+          JOIN employees e ON e.id::text = p.employee_id::text
           LEFT JOIN employee_attendance a
             ON a.employee_id::text = p.employee_id::text
-          WHERE ($1::text IS NULL OR p.employee_id::text = $1::text)
-            AND p.period_end >= $2::date
-            AND p.period_end < ($2::date + INTERVAL '1 month')
+          WHERE e.tenant_id = $1
+            AND e.branch_id = $2
+            AND ($3::text IS NULL OR p.employee_id::text = $3::text)
+            AND p.period_end >= $4::date
+            AND p.period_end < ($4::date + INTERVAL '1 month')
           GROUP BY p.id, p.employee_id, p.base_salary, p.total_salary, p.status, p.created_at, p.updated_at
           ORDER BY p.created_at DESC
         `,
-        [employeeId ?? null, monthStart],
+        [scope.tenantId, scope.branchId, employeeId ?? null, monthStart],
       );
 
       return result.rows.map((row) => this.mapPayroll(row));
@@ -56,23 +64,26 @@ export class PayrollService {
 
     const result = await this.database.query<{ [key: string]: any }>(
       `
-        SELECT id, employee_id AS "employeeId",
-               month,
-               total_minutes AS "totalMinutes",
-               hourly_rate AS "hourlyRate",
-               base_salary AS "baseSalary",
-               bonus,
-               deduction,
-               net_salary AS "netSalary",
-               status,
-               created_at AS "createdAt",
-               updated_at AS "updatedAt"
-        FROM payroll
-        WHERE ($1::text IS NULL OR employee_id::text = $1::text)
-          AND month::text = $2::text
-        ORDER BY created_at DESC
+        SELECT p.id, p.employee_id AS "employeeId",
+               p.month,
+               p.total_minutes AS "totalMinutes",
+               p.hourly_rate AS "hourlyRate",
+               p.base_salary AS "baseSalary",
+               p.bonus,
+               p.deduction,
+               p.net_salary AS "netSalary",
+               p.status,
+               p.created_at AS "createdAt",
+               p.updated_at AS "updatedAt"
+        FROM payroll p
+        JOIN employees e ON e.id::text = p.employee_id::text
+        WHERE e.tenant_id = $1
+          AND e.branch_id = $2
+          AND ($3::text IS NULL OR p.employee_id::text = $3::text)
+          AND p.month::text = $4::text
+        ORDER BY p.created_at DESC
       `,
-      [employeeId ?? null, month],
+      [scope.tenantId, scope.branchId, employeeId ?? null, month],
     );
 
     return result.rows.map((row) => this.mapPayroll(row));
@@ -87,8 +98,9 @@ export class PayrollService {
       bonus?: number;
       deduction?: number;
     } = {},
+    scope: TenantScope,
   ) {
-    const employee = await this.getEmployee(employeeId);
+    const employee = await this.getEmployee(employeeId, scope);
     const month =
       input.month ??
       `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
@@ -131,13 +143,15 @@ export class PayrollService {
       await this.database.query(
         `
           INSERT INTO employee_payrolls (
-            id, employee_id, period_start, period_end, base_salary,
+            id, tenant_id, branch_id, employee_id, period_start, period_end, base_salary,
             working_days, attendance_days, overtime_hours, allowance,
             deduction, total_salary, status, paid_at, created_at, updated_at
-          ) VALUES ($1, $2, $3, $4, $5, 0, 0, 0, $6, $7, $8, 'DRAFT', NULL, NOW(), NOW())
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, 0, 0, 0, $8, $9, $10, 'DRAFT', NULL, NOW(), NOW())
         `,
         [
           id,
+          scope.tenantId,
+          scope.branchId,
           employeeId,
           periodStart,
           periodEnd,
@@ -181,13 +195,15 @@ export class PayrollService {
     await this.database.query(
       `
         INSERT INTO payroll (
-          id, employee_id, month, total_minutes, hourly_rate,
+          id, tenant_id, branch_id, employee_id, month, total_minutes, hourly_rate,
           base_salary, bonus, deduction, net_salary, status,
           created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'DRAFT', NOW(), NOW())
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'DRAFT', NOW(), NOW())
       `,
       [
         id,
+        scope.tenantId,
+        scope.branchId,
         employeeId,
         month,
         totalMinutes,
@@ -227,16 +243,19 @@ export class PayrollService {
     return primary;
   }
 
-  private async getEmployee(employeeId: string) {
+  private async getEmployee(employeeId: string, scope: TenantScope) {
     const result = await this.database.query<{
       id: string;
       base_salary: number;
-    }>('SELECT id, base_salary AS "base_salary" FROM employees WHERE id = $1', [
-      employeeId,
-    ]);
+    }>(
+      'SELECT id, base_salary AS "base_salary" FROM employees WHERE id = $1 AND tenant_id = $2 AND branch_id = $3',
+      [employeeId, scope.tenantId, scope.branchId],
+    );
 
     if (!result.rowCount) {
-      throw new NotFoundException('Không tìm thấy nhân viên');
+      throw new NotFoundException(
+        'Không tìm thấy nhân viên trong chi nhánh này',
+      );
     }
 
     return result.rows[0];

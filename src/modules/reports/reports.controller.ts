@@ -1,4 +1,8 @@
-import { Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Query, Req, UseGuards } from '@nestjs/common';
+import {
+  type AuthenticatedRequest,
+  TenantContextService,
+} from '../../shared/tenant-context';
 import { AuthGuard, Roles } from '../auth/auth.guard';
 import { ReportsStoreService } from './reports.service';
 
@@ -6,15 +10,30 @@ import { ReportsStoreService } from './reports.service';
 @UseGuards(AuthGuard)
 @Roles('ADMIN', 'MANAGER')
 export class ReportsController {
-  constructor(private readonly store: ReportsStoreService) {}
+  constructor(
+    private readonly store: ReportsStoreService,
+    private readonly tenantContext: TenantContextService,
+  ) {}
 
   @Get('revenue')
-  revenue(@Query('from') from?: string, @Query('to') to?: string) {
-    return this.store.revenue(from, to);
+  async revenue(
+    @Req() request: AuthenticatedRequest,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = await this.tenantContext.resolveScope(request, branchId);
+    return this.store.revenue(from, to, scope);
   }
 
   @Get('best-selling')
-  bestSelling(@Query('from') from?: string, @Query('to') to?: string) {
-    return this.store.bestSelling(from, to);
+  async bestSelling(
+    @Req() request: AuthenticatedRequest,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = await this.tenantContext.resolveScope(request, branchId);
+    return this.store.bestSelling(from, to, scope);
   }
 }
