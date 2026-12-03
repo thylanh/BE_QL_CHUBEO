@@ -116,15 +116,19 @@ Tất cả các module nghiệp vụ (`orders`, `reports`, `menu`, `inventory`, 
 
 ### Attendance
 
-- `GET /api/attendance?employeeId=` (ADMIN, MANAGER, STAFF)
-- `POST /api/attendance/check-in` (ADMIN, MANAGER, STAFF)
-- `POST /api/attendance/check-out` (ADMIN, MANAGER, STAFF)
+- `GET /api/attendance?employeeId=&month=YYYY-MM&from=YYYY-MM-DD&to=YYYY-MM-DD&approvalStatus=PENDING|APPROVED|REJECTED` (ADMIN, MANAGER, STAFF; `STAFF` chỉ xem được của mình)
+- `GET /api/attendance/summary?month=YYYY-MM&from=YYYY-MM-DD&to=YYYY-MM-DD&employeeId=` (ADMIN, MANAGER, STAFF; tổng hợp số ngày làm, số giờ làm, tăng ca, đi muộn)
+- `POST /api/attendance/check-in` (ADMIN, MANAGER, STAFF; ghi nhận thời gian vào làm, xác định đi muộn sau 08:30)
+- `POST /api/attendance/check-out` (ADMIN, MANAGER, STAFF; ghi nhận thời gian ra, tự động tính tổng phút/giờ làm và tăng ca > 8 giờ)
+- `PATCH /api/attendance/:id` (ADMIN, MANAGER; chỉnh sửa giờ công `checkIn`/`checkOut`/`totalMinutes`/`hoursWorked`/`overtimeMinutes`, ghi chú lý do `reason`/`note` và trạng thái duyệt)
+- `PATCH /api/attendance/:id/approve` hoặc `POST /api/attendance/:id/approve` (ADMIN, MANAGER; quản lý chỉnh sửa giờ công nếu cần, ghi chú lý do và duyệt công)
 
 ### Payroll
 
 - `GET /api/payroll?employeeId=<employeeId>&month=YYYY-MM` (ADMIN, MANAGER, STAFF; ví dụ `month=2026-11`, `month` bắt buộc; `STAFF` chỉ xem được bảng lương của mình)
 - `GET /api/payroll/my?month=YYYY-MM` (ADMIN, MANAGER, STAFF; xem bảng lương của chính nhân viên đang đăng nhập)
 - `POST /api/payroll/calculate` (ADMIN, MANAGER; `month` tùy chọn, định dạng `YYYY-MM`; tính lương thực tế theo số giờ làm `(totalMinutes / 60) * hourlyRate + bonus - deduction`)
+- `PATCH /api/payroll/:id` (ADMIN, MANAGER; chỉnh sửa bảng lương khi còn ở trạng thái `DRAFT`, không cho phép sửa khi đã `CONFIRMED` hoặc `PAID`)
 - `PATCH /api/payroll/:id/confirm` hoặc `POST /api/payroll/:id/confirm` (ADMIN, MANAGER, STAFF; nhân viên xác nhận bảng lương của chính mình, chuyển trạng thái `DRAFT` -> `CONFIRMED`)
 - `PATCH /api/payroll/:id/pay` (ADMIN, MANAGER; đánh dấu bảng lương đã thanh toán `PAID`)
 

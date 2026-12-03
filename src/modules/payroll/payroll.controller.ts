@@ -105,6 +105,41 @@ export class PayrollController {
     );
   }
 
+  @Patch(':id')
+  @Roles('ADMIN', 'MANAGER')
+  async updatePayroll(
+    @Param('id') id: string,
+    @Req() request: AuthenticatedRequest,
+    @Body()
+    body: {
+      hourlyRate?: number;
+      baseSalary?: number;
+      bonus?: number;
+      deduction?: number;
+      totalMinutes?: number;
+    } = {},
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = await this.branchContext.resolveScope(request, branchId);
+    return this.payrollService.updatePayroll(
+      id,
+      {
+        hourlyRate:
+          body.hourlyRate === undefined ? undefined : Number(body.hourlyRate),
+        baseSalary:
+          body.baseSalary === undefined ? undefined : Number(body.baseSalary),
+        bonus: body.bonus === undefined ? undefined : Number(body.bonus),
+        deduction:
+          body.deduction === undefined ? undefined : Number(body.deduction),
+        totalMinutes:
+          body.totalMinutes === undefined
+            ? undefined
+            : Number(body.totalMinutes),
+      },
+      scope,
+    );
+  }
+
   @Patch(':id/confirm')
   @Roles('ADMIN', 'MANAGER', 'STAFF')
   async confirmPayrollPatch(

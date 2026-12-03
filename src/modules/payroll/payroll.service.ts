@@ -31,6 +31,14 @@ export interface PayrollRecord {
   updatedAt?: string | null;
 }
 
+export interface UpdatePayrollInput {
+  hourlyRate?: number;
+  baseSalary?: number;
+  bonus?: number;
+  deduction?: number;
+  totalMinutes?: number;
+}
+
 @Injectable()
 export class PayrollService implements OnModuleInit {
   private readonly logger = new Logger(PayrollService.name);
@@ -41,6 +49,8 @@ export class PayrollService implements OnModuleInit {
     try {
       await this.ensureConfirmationColumns('payroll');
       await this.ensureConfirmationColumns('employee_payrolls');
+      await this.ensureAttendanceApprovalColumn('attendance');
+      await this.ensureAttendanceApprovalColumn('employee_attendance');
     } catch (error) {
       this.logger.warn(
         `Không thể tự động kiểm tra cột xác nhận bảng lương: ${
@@ -178,20 +188,7 @@ export class PayrollService implements OnModuleInit {
     const bonus = roundMoney(Number(input.bonus ?? 0));
     const deduction = roundMoney(Number(input.deduction ?? 0));
 
-    if (
-      !Number.isFinite(baseSalary) ||
-      baseSalary < 0 ||
-      !Number.isFinite(hourlyRate) ||
-      hourlyRate < 0 ||
-      !Number.isFinite(bonus) ||
-      bonus < 0 ||
-      !Number.isFinite(deduction) ||
-      deduction < 0
-    ) {
-      throw new BadRequestException(
-        'Mức lương, đơn giá giờ, thưởng và khấu trừ phải là số không âm',
-      );
-    }
+    validateNonNegativeNumbers({ baseSalary, hourlyRate, bonus, deduction });
 
     if (tableName === 'employee_payrolls') {
       const attendance = await this.database.query<{ total_minutes: number }>(
@@ -199,6 +196,7 @@ export class PayrollService implements OnModuleInit {
           SELECT COALESCE(SUM(hours_worked), 0)::float8 AS total_minutes
           FROM employee_attendance
           WHERE employee_id = $1
+            AND COALESCE(approval_status, 'PENDING') <> 'REJECTED'
             AND work_date >= $2::date
             AND work_date < ($2::date + INTERVAL '1 month')
         `,
@@ -256,6 +254,7 @@ export class PayrollService implements OnModuleInit {
         SELECT COALESCE(SUM(total_minutes), 0)::int AS total_minutes
         FROM attendance
         WHERE employee_id = $1
+          AND COALESCE(approval_status, 'PENDING') <> 'REJECTED'
           AND check_in >= $2::date
           AND check_in < ($2::date + INTERVAL '1 month')
       `,
@@ -298,6 +297,117 @@ export class PayrollService implements OnModuleInit {
     );
 
     return this.mapPayroll(result.rows[0]);
+  }
+
+  async updatePayroll(
+    id: string,
+    input: UpdatePayrollInput,
+    scope: BranchScope,
+  ) {
+    const tableName = await this.resolveTableName(
+      'payroll',
+      'employee_payrolls',
+    );
+    await this.ensureConfirmationColumns(tableName);
+
+    const existing = await this.database.query<{ [key: string]: any }>(
+      `SELECT p.*, e.full_name AS "employeeName"
+       FROM ${tableName} p
+       JOIN employees e ON e.id::text = p.employee_id::text
+       WHERE p.id = $1 AND e.branch_id = $2
+       LIMIT 1`,
+      [id, scope.branchId],
+    );
+
+    const row = existing.rows[0];
+    if (!row) {
+      throw new NotFoundException(
+        'Không tìm thấy bảng lương trong chi nhánh này',
+      );
+    }
+
+    const current = this.mapPayroll(row);
+    if (current.status === 'CONFIRMED') {
+      throw new ConflictException(
+        'Không thể chỉnh sửa bảng lương đã được nhân viên xác nhận',
+      );
+    }
+    if (current.status === 'PAID') {
+      throw new ConflictException(
+        'Không thể chỉnh sửa bảng lương đã thanh toán',
+      );
+    }
+
+    const baseSalary =
+      input.baseSalary !== undefined
+        ? Number(input.baseSalary)
+        : current.baseSalary;
+    const hourlyRate = roundMoney(
+      input.hourlyRate !== undefined
+        ? Number(input.hourlyRate)
+        : input.baseSalary !== undefined && current.hourlyRate === 0
+          ? baseSalary / 160
+          : current.hourlyRate,
+    );
+    const totalMinutes =
+      input.totalMinutes !== undefined
+        ? Number(input.totalMinutes)
+        : current.totalMinutes;
+    const bonus =
+      input.bonus !== undefined
+        ? roundMoney(Number(input.bonus))
+        : current.bonus;
+    const deduction =
+      input.deduction !== undefined
+        ? roundMoney(Number(input.deduction))
+        : current.deduction;
+
+    validateNonNegativeNumbers({ baseSalary, hourlyRate, bonus, deduction });
+    if (!Number.isInteger(totalMinutes) || totalMinutes < 0) {
+      throw new BadRequestException('totalMinutes phải là số nguyên không âm');
+    }
+
+    const effectiveRate =
+      hourlyRate > 0 ? hourlyRate : baseSalary > 0 ? baseSalary / 160 : 0;
+    const netSalary = roundMoney(
+      Math.max(0, (totalMinutes / 60) * effectiveRate + bonus - deduction),
+    );
+
+    if (tableName === 'employee_payrolls') {
+      await this.database.query(
+        `UPDATE employee_payrolls
+         SET base_salary = $2,
+             allowance = $3,
+             deduction = $4,
+             total_salary = $5,
+             updated_at = NOW()
+         WHERE id = $1`,
+        [id, baseSalary, bonus, deduction, netSalary],
+      );
+    } else {
+      await this.database.query(
+        `UPDATE payroll
+         SET total_minutes = $2,
+             hourly_rate = $3,
+             base_salary = $4,
+             bonus = $5,
+             deduction = $6,
+             net_salary = $7,
+             updated_at = NOW()
+         WHERE id = $1`,
+        [id, totalMinutes, hourlyRate, baseSalary, bonus, deduction, netSalary],
+      );
+    }
+
+    const updated = await this.database.query<{ [key: string]: any }>(
+      `SELECT p.*, e.full_name AS "employeeName"
+       FROM ${tableName} p
+       JOIN employees e ON e.id::text = p.employee_id::text
+       WHERE p.id = $1`,
+      [id],
+    );
+
+    return this.mapPayroll(updated.rows[0]);
   }
 
   async confirmPayroll(id: string, actor: User, scope: BranchScope) {
@@ -438,6 +548,19 @@ export class PayrollService implements OnModuleInit {
     );
   }
 
+  private async ensureAttendanceApprovalColumn(tableName: string) {
+    const check = await this.database.query<{ exists: boolean }>(
+      'SELECT to_regclass($1) IS NOT NULL AS exists',
+      [tableName],
+    );
+    if (!check.rows[0]?.exists) return;
+
+    await this.database.query(
+      `ALTER TABLE ${tableName}
+         ADD COLUMN IF NOT EXISTS approval_status TEXT NOT NULL DEFAULT 'PENDING'`,
+    );
+  }
+
   private async resolveTableName(primary: string, fallback: string) {
     const primaryCheck = await this.database.query<{ exists: boolean }>(
       'SELECT to_regclass($1) IS NOT NULL AS exists',
@@ -557,6 +680,28 @@ export class PayrollService implements OnModuleInit {
       createdAt: dateToIso(value('createdAt', 'created_at')),
       updatedAt: dateToIso(value('updatedAt', 'updated_at')),
     };
+  }
+}
+
+function validateNonNegativeNumbers(values: {
+  baseSalary: number;
+  hourlyRate: number;
+  bonus: number;
+  deduction: number;
+}) {
+  if (
+    !Number.isFinite(values.baseSalary) ||
+    values.baseSalary < 0 ||
+    !Number.isFinite(values.hourlyRate) ||
+    values.hourlyRate < 0 ||
+    !Number.isFinite(values.bonus) ||
+    values.bonus < 0 ||
+    !Number.isFinite(values.deduction) ||
+    values.deduction < 0
+  ) {
+    throw new BadRequestException(
+      'Mức lương, đơn giá giờ, thưởng và khấu trừ phải là số không âm',
+    );
   }
 }
 
