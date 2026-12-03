@@ -3,6 +3,8 @@ import {
   Body,
   Controller,
   Get,
+  Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -24,7 +26,7 @@ export class PayrollController {
   ) {}
 
   @Get()
-  @Roles('ADMIN', 'MANAGER')
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
   async listPayroll(
     @Req() request: AuthenticatedRequest,
     @Query('employeeId') employeeId?: string,
@@ -36,7 +38,27 @@ export class PayrollController {
     }
 
     const scope = await this.branchContext.resolveScope(request, branchId);
-    return this.payrollService.listPayroll(employeeId, month, scope);
+    return this.payrollService.listPayroll(
+      employeeId,
+      month,
+      scope,
+      request.user,
+    );
+  }
+
+  @Get('my')
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  async listMyPayroll(
+    @Req() request: AuthenticatedRequest,
+    @Query('month') month?: string,
+    @Query('branchId') branchId?: string,
+  ) {
+    if (!month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+      throw new BadRequestException('month phải có định dạng YYYY-MM');
+    }
+
+    const scope = await this.branchContext.resolveScope(request, branchId);
+    return this.payrollService.listMyPayroll(month, scope, request.user);
   }
 
   @Post('calculate')
@@ -81,5 +103,38 @@ export class PayrollController {
       },
       scope,
     );
+  }
+
+  @Patch(':id/confirm')
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  async confirmPayrollPatch(
+    @Param('id') id: string,
+    @Req() request: AuthenticatedRequest,
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = await this.branchContext.resolveScope(request, branchId);
+    return this.payrollService.confirmPayroll(id, request.user, scope);
+  }
+
+  @Post(':id/confirm')
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  async confirmPayrollPost(
+    @Param('id') id: string,
+    @Req() request: AuthenticatedRequest,
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = await this.branchContext.resolveScope(request, branchId);
+    return this.payrollService.confirmPayroll(id, request.user, scope);
+  }
+
+  @Patch(':id/pay')
+  @Roles('ADMIN', 'MANAGER')
+  async markPaid(
+    @Param('id') id: string,
+    @Req() request: AuthenticatedRequest,
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = await this.branchContext.resolveScope(request, branchId);
+    return this.payrollService.markPaid(id, scope);
   }
 }

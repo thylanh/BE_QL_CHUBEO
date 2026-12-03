@@ -122,8 +122,11 @@ Tất cả các module nghiệp vụ (`orders`, `reports`, `menu`, `inventory`, 
 
 ### Payroll
 
-- `GET /api/payroll?employeeId=<employeeId>&month=YYYY-MM` (ADMIN, MANAGER; ví dụ `month=2026-11`, `month` bắt buộc)
-- `POST /api/payroll/calculate` (ADMIN, MANAGER; `month` tùy chọn, định dạng `YYYY-MM`, ví dụ `2026-11`)
+- `GET /api/payroll?employeeId=<employeeId>&month=YYYY-MM` (ADMIN, MANAGER, STAFF; ví dụ `month=2026-11`, `month` bắt buộc; `STAFF` chỉ xem được bảng lương của mình)
+- `GET /api/payroll/my?month=YYYY-MM` (ADMIN, MANAGER, STAFF; xem bảng lương của chính nhân viên đang đăng nhập)
+- `POST /api/payroll/calculate` (ADMIN, MANAGER; `month` tùy chọn, định dạng `YYYY-MM`; tính lương thực tế theo số giờ làm `(totalMinutes / 60) * hourlyRate + bonus - deduction`)
+- `PATCH /api/payroll/:id/confirm` hoặc `POST /api/payroll/:id/confirm` (ADMIN, MANAGER, STAFF; nhân viên xác nhận bảng lương của chính mình, chuyển trạng thái `DRAFT` -> `CONFIRMED`)
+- `PATCH /api/payroll/:id/pay` (ADMIN, MANAGER; đánh dấu bảng lương đã thanh toán `PAID`)
 
 ### Reports
 

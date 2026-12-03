@@ -1,11 +1,21 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  OnModuleInit,
+} from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { BranchScope } from '../../shared/branch-context';
 import { DatabaseService } from '../../shared/database.service';
+import { User } from '../../shared/store.service';
 
 export interface PayrollRecord {
   id: string;
   employeeId: string;
+  employeeName?: string;
   month: string;
   totalMinutes: number;
   hourlyRate: number;
@@ -14,19 +24,49 @@ export interface PayrollRecord {
   deduction: number;
   netSalary: number;
   status: string;
+  confirmedAt?: string | null;
+  confirmedBy?: string | null;
+  paidAt?: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;
 }
 
 @Injectable()
-export class PayrollService {
+export class PayrollService implements OnModuleInit {
+  private readonly logger = new Logger(PayrollService.name);
+
   constructor(private readonly database: DatabaseService) {}
+
+  async onModuleInit() {
+    try {
+      await this.ensureConfirmationColumns('payroll');
+      await this.ensureConfirmationColumns('employee_payrolls');
+    } catch (error) {
+      this.logger.warn(
+        `Không thể tự động kiểm tra cột xác nhận bảng lương: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
 
   async listPayroll(
     employeeId: string | undefined,
     month: string,
     scope: BranchScope,
+    actor?: User,
   ) {
+    let targetEmployeeId = employeeId?.trim() || undefined;
+    if (actor?.role === 'STAFF') {
+      const ownEmployee = await this.getEmployeeByUserId(actor.id, scope);
+      if (targetEmployeeId && targetEmployeeId !== ownEmployee.id) {
+        throw new ForbiddenException(
+          'Bạn chỉ có thể xem bảng lương của chính mình',
+        );
+      }
+      targetEmployeeId = ownEmployee.id;
+    }
+
     const monthStart = `${month}-01`;
     const tableName = await this.resolveTableName(
       'payroll',
@@ -37,25 +77,33 @@ export class PayrollService {
       const result = await this.database.query<{ [key: string]: any }>(
         `
           SELECT p.id, p.employee_id AS "employeeId",
+                 e.full_name AS "employeeName",
                  TO_CHAR(p.period_end, 'YYYY-MM') AS "month",
                  COALESCE(SUM(a.hours_worked), 0)::int AS "totalMinutes",
                  p.base_salary AS "baseSalary",
+                 p.allowance AS bonus,
+                 p.deduction,
                  p.total_salary AS "netSalary",
                  p.status,
+                 p.confirmed_at AS "confirmedAt",
+                 p.confirmed_by AS "confirmedBy",
+                 p.paid_at AS "paidAt",
                  p.created_at AS "createdAt",
                  p.updated_at AS "updatedAt"
           FROM employee_payrolls p
           JOIN employees e ON e.id::text = p.employee_id::text
           LEFT JOIN employee_attendance a
             ON a.employee_id::text = p.employee_id::text
+           AND a.work_date >= $3::date
+           AND a.work_date < ($3::date + INTERVAL '1 month')
           WHERE e.branch_id = $1
             AND ($2::text IS NULL OR p.employee_id::text = $2::text)
             AND p.period_end >= $3::date
             AND p.period_end < ($3::date + INTERVAL '1 month')
-          GROUP BY p.id, p.employee_id, p.base_salary, p.total_salary, p.status, p.created_at, p.updated_at
+          GROUP BY p.id, p.employee_id, e.full_name, p.base_salary, p.allowance, p.deduction, p.total_salary, p.status, p.confirmed_at, p.confirmed_by, p.paid_at, p.created_at, p.updated_at
           ORDER BY p.created_at DESC
         `,
-        [scope.branchId, employeeId ?? null, monthStart],
+        [scope.branchId, targetEmployeeId ?? null, monthStart],
       );
 
       return result.rows.map((row) => this.mapPayroll(row));
@@ -64,6 +112,7 @@ export class PayrollService {
     const result = await this.database.query<{ [key: string]: any }>(
       `
         SELECT p.id, p.employee_id AS "employeeId",
+               e.full_name AS "employeeName",
                p.month,
                p.total_minutes AS "totalMinutes",
                p.hourly_rate AS "hourlyRate",
@@ -72,6 +121,8 @@ export class PayrollService {
                p.deduction,
                p.net_salary AS "netSalary",
                p.status,
+               p.confirmed_at AS "confirmedAt",
+               p.confirmed_by AS "confirmedBy",
                p.created_at AS "createdAt",
                p.updated_at AS "updatedAt"
         FROM payroll p
@@ -81,10 +132,15 @@ export class PayrollService {
           AND p.month::text = $3::text
         ORDER BY p.created_at DESC
       `,
-      [scope.branchId, employeeId ?? null, month],
+      [scope.branchId, targetEmployeeId ?? null, month],
     );
 
     return result.rows.map((row) => this.mapPayroll(row));
+  }
+
+  async listMyPayroll(month: string, scope: BranchScope, actor: User) {
+    const ownEmployee = await this.getEmployeeByUserId(actor.id, scope);
+    return this.listPayroll(ownEmployee.id, month, scope);
   }
 
   async calculatePayroll(
@@ -108,6 +164,35 @@ export class PayrollService {
       'employee_payrolls',
     );
 
+    const hasExplicitHourlyRate = input.hourlyRate !== undefined;
+    const baseSalary = hasExplicitHourlyRate
+      ? Number(input.baseSalary ?? 0)
+      : Number(input.baseSalary ?? employee.base_salary ?? 0);
+    const hourlyRate = roundMoney(
+      hasExplicitHourlyRate
+        ? Number(input.hourlyRate)
+        : baseSalary > 0
+          ? baseSalary / 160
+          : 0,
+    );
+    const bonus = roundMoney(Number(input.bonus ?? 0));
+    const deduction = roundMoney(Number(input.deduction ?? 0));
+
+    if (
+      !Number.isFinite(baseSalary) ||
+      baseSalary < 0 ||
+      !Number.isFinite(hourlyRate) ||
+      hourlyRate < 0 ||
+      !Number.isFinite(bonus) ||
+      bonus < 0 ||
+      !Number.isFinite(deduction) ||
+      deduction < 0
+    ) {
+      throw new BadRequestException(
+        'Mức lương, đơn giá giờ, thưởng và khấu trừ phải là số không âm',
+      );
+    }
+
     if (tableName === 'employee_payrolls') {
       const attendance = await this.database.query<{ total_minutes: number }>(
         `
@@ -121,14 +206,10 @@ export class PayrollService {
       );
 
       const totalMinutes = Number(attendance.rows[0]?.total_minutes ?? 0);
-      const baseSalary = Number(input.baseSalary ?? employee.base_salary ?? 0);
-      const hourlyRate = Number(
-        input.hourlyRate ?? (baseSalary > 0 ? baseSalary / 160 : 0),
+      const workedSalary = (totalMinutes / 60) * hourlyRate;
+      const netSalary = roundMoney(
+        Math.max(0, workedSalary + bonus - deduction),
       );
-      const bonus = Number(input.bonus ?? 0);
-      const deduction = Number(input.deduction ?? 0);
-      const netSalary =
-        baseSalary + (totalMinutes / 60) * hourlyRate + bonus - deduction;
 
       const id = randomUUID();
       const periodStart = monthStart;
@@ -160,7 +241,10 @@ export class PayrollService {
       );
 
       const result = await this.database.query<{ [key: string]: any }>(
-        'SELECT * FROM employee_payrolls WHERE id = $1',
+        `SELECT p.*, e.full_name AS "employeeName"
+         FROM employee_payrolls p
+         JOIN employees e ON e.id::text = p.employee_id::text
+         WHERE p.id = $1`,
         [id],
       );
 
@@ -178,15 +262,9 @@ export class PayrollService {
       [employeeId, monthStart],
     );
 
-    const baseSalary = Number(input.baseSalary ?? employee.base_salary ?? 0);
-    const hourlyRate = Number(
-      input.hourlyRate ?? (baseSalary > 0 ? baseSalary / 160 : 0),
-    );
-    const bonus = Number(input.bonus ?? 0);
-    const deduction = Number(input.deduction ?? 0);
     const totalMinutes = Number(attendance.rows[0]?.total_minutes ?? 0);
-    const netSalary =
-      baseSalary + (totalMinutes / 60) * hourlyRate + bonus - deduction;
+    const workedSalary = (totalMinutes / 60) * hourlyRate;
+    const netSalary = roundMoney(Math.max(0, workedSalary + bonus - deduction));
 
     const id = randomUUID();
     await this.database.query(
@@ -212,11 +290,152 @@ export class PayrollService {
     );
 
     const result = await this.database.query<{ [key: string]: any }>(
-      'SELECT * FROM payroll WHERE id = $1',
+      `SELECT p.*, e.full_name AS "employeeName"
+       FROM payroll p
+       JOIN employees e ON e.id::text = p.employee_id::text
+       WHERE p.id = $1`,
       [id],
     );
 
     return this.mapPayroll(result.rows[0]);
+  }
+
+  async confirmPayroll(id: string, actor: User, scope: BranchScope) {
+    const tableName = await this.resolveTableName(
+      'payroll',
+      'employee_payrolls',
+    );
+    await this.ensureConfirmationColumns(tableName);
+
+    const existing = await this.database.query<{
+      id: string;
+      employee_id: string;
+      status: string;
+      user_id: string | null;
+    }>(
+      `SELECT p.id, p.employee_id::text AS employee_id, p.status, e.user_id::text AS user_id
+       FROM ${tableName} p
+       JOIN employees e ON e.id::text = p.employee_id::text
+       WHERE p.id = $1 AND e.branch_id = $2
+       LIMIT 1`,
+      [id, scope.branchId],
+    );
+
+    const record = existing.rows[0];
+    if (!record) {
+      throw new NotFoundException(
+        'Không tìm thấy bảng lương trong chi nhánh này',
+      );
+    }
+
+    if (actor.role === 'STAFF') {
+      const ownEmployee = await this.getEmployeeByUserId(actor.id, scope);
+      if (record.employee_id !== ownEmployee.id) {
+        throw new ForbiddenException(
+          'Bạn chỉ có thể xác nhận bảng lương của chính mình',
+        );
+      }
+    }
+
+    if (record.status === 'CONFIRMED') {
+      throw new ConflictException('Bảng lương đã được xác nhận trước đó');
+    }
+    if (record.status === 'PAID') {
+      throw new ConflictException('Bảng lương đã được thanh toán');
+    }
+
+    await this.database.query(
+      `UPDATE ${tableName}
+       SET status = 'CONFIRMED',
+           confirmed_at = NOW(),
+           confirmed_by = $2,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [id, actor.id],
+    );
+
+    const updated = await this.database.query<{ [key: string]: any }>(
+      `SELECT p.*, e.full_name AS "employeeName"
+       FROM ${tableName} p
+       JOIN employees e ON e.id::text = p.employee_id::text
+       WHERE p.id = $1`,
+      [id],
+    );
+
+    return this.mapPayroll(updated.rows[0]);
+  }
+
+  async markPaid(id: string, scope: BranchScope) {
+    const tableName = await this.resolveTableName(
+      'payroll',
+      'employee_payrolls',
+    );
+    await this.ensureConfirmationColumns(tableName);
+
+    const existing = await this.database.query<{
+      id: string;
+      status: string;
+    }>(
+      `SELECT p.id, p.status
+       FROM ${tableName} p
+       JOIN employees e ON e.id::text = p.employee_id::text
+       WHERE p.id = $1 AND e.branch_id = $2
+       LIMIT 1`,
+      [id, scope.branchId],
+    );
+
+    const record = existing.rows[0];
+    if (!record) {
+      throw new NotFoundException(
+        'Không tìm thấy bảng lương trong chi nhánh này',
+      );
+    }
+    if (record.status === 'PAID') {
+      throw new ConflictException('Bảng lương đã được thanh toán trước đó');
+    }
+
+    if (tableName === 'employee_payrolls') {
+      await this.database.query(
+        `UPDATE employee_payrolls
+         SET status = 'PAID',
+             paid_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $1`,
+        [id],
+      );
+    } else {
+      await this.database.query(
+        `UPDATE payroll
+         SET status = 'PAID',
+             updated_at = NOW()
+         WHERE id = $1`,
+        [id],
+      );
+    }
+
+    const updated = await this.database.query<{ [key: string]: any }>(
+      `SELECT p.*, e.full_name AS "employeeName"
+       FROM ${tableName} p
+       JOIN employees e ON e.id::text = p.employee_id::text
+       WHERE p.id = $1`,
+      [id],
+    );
+
+    return this.mapPayroll(updated.rows[0]);
+  }
+
+  private async ensureConfirmationColumns(tableName: string) {
+    const check = await this.database.query<{ exists: boolean }>(
+      'SELECT to_regclass($1) IS NOT NULL AS exists',
+      [tableName],
+    );
+    if (!check.rows[0]?.exists) return;
+
+    await this.database.query(
+      `ALTER TABLE ${tableName}
+         ADD COLUMN IF NOT EXISTS confirmed_at TIMESTAMPTZ,
+         ADD COLUMN IF NOT EXISTS confirmed_by TEXT`,
+    );
   }
 
   private async resolveTableName(primary: string, fallback: string) {
@@ -257,18 +476,32 @@ export class PayrollService {
     return result.rows[0];
   }
 
+  private async getEmployeeByUserId(userId: string, scope: BranchScope) {
+    const result = await this.database.query<{ id: string }>(
+      'SELECT id FROM employees WHERE user_id::text = $1::text AND branch_id = $2 LIMIT 1',
+      [userId, scope.branchId],
+    );
+    const employee = result.rows[0];
+    if (!employee) {
+      throw new ForbiddenException(
+        'Tài khoản chưa được liên kết với hồ sơ nhân viên trong chi nhánh này',
+      );
+    }
+    return employee;
+  }
+
   private mapPayroll(row: Record<string, unknown>): PayrollRecord {
     const value = (...keys: string[]) =>
       keys
         .map((key) => row[key])
         .find((item) => item !== undefined && item !== null);
-    const dateToIso = (value: unknown) => {
-      if (value instanceof Date) {
-        return value.toISOString();
+    const dateToIso = (val: unknown) => {
+      if (val instanceof Date) {
+        return val.toISOString();
       }
 
-      if (typeof value === 'string' && value) {
-        return new Date(value).toISOString();
+      if (typeof val === 'string' && val) {
+        return new Date(val).toISOString();
       }
 
       return null;
@@ -278,13 +511,13 @@ export class PayrollService {
         ? row.status
         : 'DRAFT';
 
-    const toNumber = (value: unknown, fallback = 0): number => {
-      if (typeof value === 'number' && Number.isFinite(value)) {
-        return value;
+    const toNumber = (val: unknown, fallback = 0): number => {
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        return val;
       }
 
-      if (typeof value === 'string' && value.trim() !== '') {
-        const parsed = Number(value);
+      if (typeof val === 'string' && val.trim() !== '') {
+        const parsed = Number(val);
         return Number.isFinite(parsed) ? parsed : fallback;
       }
 
@@ -296,6 +529,8 @@ export class PayrollService {
         ? monthValue
         : (dateToIso(monthValue)?.slice(0, 7) ?? '');
     const employeeId = value('employeeId', 'employee_id');
+    const employeeName = value('employeeName', 'employee_name');
+    const confirmedBy = value('confirmedBy', 'confirmed_by');
     const id = value('id');
 
     return {
@@ -304,6 +539,9 @@ export class PayrollService {
         typeof employeeId === 'string' || typeof employeeId === 'number'
           ? String(employeeId)
           : '',
+      ...(typeof employeeName === 'string' && employeeName
+        ? { employeeName }
+        : {}),
       month,
       totalMinutes: toNumber(value('totalMinutes', 'total_minutes')),
       hourlyRate: toNumber(value('hourlyRate', 'hourly_rate')),
@@ -312,8 +550,16 @@ export class PayrollService {
       deduction: toNumber(value('deduction')),
       netSalary: toNumber(value('netSalary', 'net_salary', 'total_salary')),
       status,
+      confirmedAt: dateToIso(value('confirmedAt', 'confirmed_at')),
+      confirmedBy:
+        typeof confirmedBy === 'string' && confirmedBy ? confirmedBy : null,
+      paidAt: dateToIso(value('paidAt', 'paid_at')),
       createdAt: dateToIso(value('createdAt', 'created_at')),
       updatedAt: dateToIso(value('updatedAt', 'updated_at')),
     };
   }
+}
+
+function roundMoney(value: number) {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
 }
