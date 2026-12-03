@@ -13,8 +13,8 @@ import {
 } from '@nestjs/common';
 import {
   type AuthenticatedRequest,
-  TenantContextService,
-} from '../../shared/tenant-context';
+  BranchContextService,
+} from '../../shared/branch-context';
 import { AuthGuard, Roles } from '../auth/auth.guard';
 import { EmployeesService } from './employees.service';
 
@@ -23,7 +23,7 @@ import { EmployeesService } from './employees.service';
 export class EmployeesController {
   constructor(
     private readonly service: EmployeesService,
-    private readonly tenantContext: TenantContextService,
+    private readonly branchContext: BranchContextService,
   ) {}
 
   @Get()
@@ -32,7 +32,7 @@ export class EmployeesController {
     @Req() request: AuthenticatedRequest,
     @Query('branchId') branchId?: string,
   ) {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.service.listEmployees(scope);
   }
 
@@ -45,7 +45,7 @@ export class EmployeesController {
     @Query('to') to?: string,
     @Query('branchId') branchId?: string,
   ) {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.service.listAttendance(employeeId, from, to, scope);
   }
 
@@ -58,7 +58,7 @@ export class EmployeesController {
     @Query('to') to?: string,
     @Query('branchId') branchId?: string,
   ) {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.service.listPayrolls(employeeId, from, to, scope);
   }
 
@@ -69,7 +69,7 @@ export class EmployeesController {
     @Req() request: AuthenticatedRequest,
     @Query('branchId') branchId?: string,
   ) {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.service.getEmployee(id, scope);
   }
 
@@ -80,7 +80,7 @@ export class EmployeesController {
     @Req() request: AuthenticatedRequest,
     @Query('branchId') branchId?: string,
   ) {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.service.createEmployee(normalizeEmployeeInput(body), scope);
   }
 
@@ -92,7 +92,7 @@ export class EmployeesController {
     @Body() body: Record<string, unknown> = {},
     @Query('branchId') branchId?: string,
   ) {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.service.updateEmployee(id, normalizeEmployeeInput(body), scope);
   }
 
@@ -103,7 +103,7 @@ export class EmployeesController {
     @Req() request: AuthenticatedRequest,
     @Query('branchId') branchId?: string,
   ) {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.service.deleteEmployee(id, scope);
   }
 
@@ -120,7 +120,7 @@ export class EmployeesController {
       throw new BadRequestException('employeeId là bắt buộc');
     }
 
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.service.markAttendance(
       {
         employeeId,
@@ -162,7 +162,7 @@ export class EmployeesController {
       throw new BadRequestException('employeeId là bắt buộc');
     }
 
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.service.generatePayroll(
       employeeId,
       {

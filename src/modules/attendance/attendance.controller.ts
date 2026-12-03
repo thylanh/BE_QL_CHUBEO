@@ -10,8 +10,8 @@ import {
 } from '@nestjs/common';
 import {
   type AuthenticatedRequest,
-  TenantContextService,
-} from '../../shared/tenant-context';
+  BranchContextService,
+} from '../../shared/branch-context';
 import { AuthGuard, Roles } from '../auth/auth.guard';
 import { AttendanceService } from './attendance.service';
 
@@ -20,7 +20,7 @@ import { AttendanceService } from './attendance.service';
 export class AttendanceController {
   constructor(
     private readonly attendanceService: AttendanceService,
-    private readonly tenantContext: TenantContextService,
+    private readonly branchContext: BranchContextService,
   ) {}
 
   @Get()
@@ -30,7 +30,7 @@ export class AttendanceController {
     @Query('employeeId') employeeId?: string,
     @Query('branchId') branchId?: string,
   ) {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.attendanceService.listAttendance(employeeId, scope);
   }
 
@@ -46,7 +46,7 @@ export class AttendanceController {
       throw new BadRequestException('employeeId là bắt buộc');
     }
 
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.attendanceService.checkIn(employeeId, body.note, scope);
   }
 
@@ -62,7 +62,7 @@ export class AttendanceController {
       throw new BadRequestException('employeeId là bắt buộc');
     }
 
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.attendanceService.checkOut(employeeId, body.note, scope);
   }
 }

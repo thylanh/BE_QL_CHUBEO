@@ -1,21 +1,17 @@
-## Multi-tenant / branch setup
+## Multi-branch setup
 
-Dự án hiện đang hiện thực hóa mô hình multi-tenant theo hướng:
+Dự án hiện vận hành theo mô hình đa chi nhánh:
 
-- `tenants`: doanh nghiệp
-- `branches`: chi nhánh thuộc từng doanh nghiệp
-- `users`: người dùng thuộc một tenant, có thể chọn branch đang hoạt động
-- `sessions`: lưu tenant_id và branch_id để xác minh quyền truy cập trên mọi API
+- `branches`: danh sách các chi nhánh trong hệ thống
+- `users`: người dùng gắn với một `branch_id`
+- `sessions`: lưu `branch_id` đang hoạt động để xác minh quyền truy cập trên mọi API
 
-Migration an toàn cho DB đang chạy nằm trong `migrations/tenant-branch-init.sql`.
+Thứ tự chạy migration cho DB đang hoạt động:
+1. `migrations/remove-tenants.sql` (nếu DB trước đó từng tạo bảng `tenants` và cột `tenant_id`)
+2. `migrations/branch-management.sql`
+3. `migrations/branch-isolation.sql`
 
-Nội dung chính:
-1. Tạo bảng `tenants` và `branches`
-2. Bổ sung `tenant_id`, `branch_id` cho `users` và `sessions`
-3. Gán dữ liệu cũ vào tenant/branch mặc định
-4. Khóa ngoại và index cho mối quan hệ
-
-Backend không tin dữ liệu `tenantId`/`branchId` từ frontend; giá trị phải đến từ session token do server sinh ra.
+Backend không tin dữ liệu `branchId` tùy ý từ frontend cho `MANAGER`/`STAFF`; giá trị lấy từ session token do server sinh ra (`ADMIN` có thể chuyển chi nhánh hoặc truyền `branchId` để thao tác trên từng chi nhánh).
 
 ## Cấu trúc module
 
@@ -45,13 +41,13 @@ Chỉ role `ADMIN` được quản lý người dùng/tài khoản:
 ### Auth
 
 - `POST /api/auth/login` (tùy chọn `branchId` cho `ADMIN`)
-- `GET /api/auth/me` (thông tin user, `tenantId`, `branchId`, `branch` hiện tại)
+- `GET /api/auth/me` (thông tin user, `branchId`, `branch` hiện tại)
 - `POST /api/auth/switch-branch` (`ADMIN`, body `{ "branchId": "..." }` để chuyển chi nhánh đang làm việc của session)
 - `POST /api/auth/logout`
 
 ### User
 
-- `GET /api/users?branchId=` (ADMIN, lọc theo tenant và tùy chọn theo chi nhánh)
+- `GET /api/users?branchId=` (ADMIN, tùy chọn lọc theo chi nhánh)
 - `POST /api/users/register` (ADMIN, hỗ trợ `branchId`)
 - `PATCH /api/users/:id` (ADMIN, hỗ trợ đổi `branchId`)
 - `DELETE /api/users/:id` (ADMIN)
@@ -60,23 +56,22 @@ Chỉ role `ADMIN` được quản lý người dùng/tài khoản:
 
 ### Branches
 
-Chạy `migrations/branch-management.sql` rồi `migrations/branch-isolation.sql` sau migration khởi tạo tenant/branch.
-Mọi API lấy tenant từ session đăng nhập; `tenantId` trong request body không được sử dụng.
+Chạy `migrations/remove-tenants.sql` (nếu có DB cũ), sau đó chạy `migrations/branch-management.sql` và `migrations/branch-isolation.sql`.
 
-- `GET /api/branches` (ADMIN, MANAGER): danh sách chi nhánh trong tenant (kèm `tableCount`, `employeeCount`).
-- `GET /api/branches/summary?from=YYYY-MM-DD&to=YYYY-MM-DD` (ADMIN): tổng hợp riêng biệt doanh thu, đơn hàng, tồn kho, thu chi, thực đơn và nhân sự của từng chi nhánh trong tenant.
+- `GET /api/branches` (ADMIN, MANAGER): danh sách chi nhánh trong hệ thống (kèm `tableCount`, `employeeCount`).
+- `GET /api/branches/summary?from=YYYY-MM-DD&to=YYYY-MM-DD` (ADMIN): tổng hợp riêng biệt doanh thu, đơn hàng, tồn kho, thu chi, thực đơn và nhân sự của từng chi nhánh.
 - `GET /api/branches/:id/summary?from=YYYY-MM-DD&to=YYYY-MM-DD` (ADMIN, MANAGER): tổng hợp riêng của chi nhánh `:id` (`MANAGER` chỉ xem được chi nhánh của mình).
-- `GET /api/branches/:id` (ADMIN, MANAGER): chi tiết chi nhánh trong tenant.
+- `GET /api/branches/:id` (ADMIN, MANAGER): chi tiết chi nhánh.
 - `POST /api/branches` (ADMIN): tạo chi nhánh.
 - `POST /api/branches/:id/switch` (ADMIN): chuyển session hiện tại sang thao tác trên chi nhánh `:id`.
 - `PATCH /api/branches/:id` (ADMIN): cập nhật một phần thông tin.
 - `DELETE /api/branches/:id` (ADMIN): xóa nếu không có tài khoản, phiên đăng nhập hoặc dữ liệu nghiệp vụ liên quan.
 
-Body tạo chi nhánh: `{"code":"CN-02","name":"Chi nhánh 2","address":"...","phone":"...","managerName":"...","status":"ACTIVE","tableCount":12,"isHeadquarters":false}`. Mã chi nhánh không trùng trong cùng tenant; mỗi tenant chỉ có tối đa một trụ sở chính.
+Body tạo chi nhánh: `{"code":"CN-02","name":"Chi nhánh 2","address":"...","phone":"...","managerName":"...","status":"ACTIVE","tableCount":12,"isHeadquarters":false}`. Mã chi nhánh không trùng; hệ thống chỉ có tối đa một trụ sở chính.
 
 ### Cô lập dữ liệu theo chi nhánh
 
-Tất cả các module nghiệp vụ (`orders`, `reports`, `menu`, `inventory`, `cashbook`, `employees`, `attendance`, `payroll`, `calendar`) đều tự động cô lập dữ liệu theo `(tenantId, branchId)` từ session hiện tại:
+Tất cả các module nghiệp vụ (`orders`, `reports`, `menu`, `inventory`, `cashbook`, `employees`, `attendance`, `payroll`, `calendar`) đều tự động cô lập dữ liệu theo `branchId` từ session hiện tại:
 - `MANAGER` và `STAFF` chỉ đọc/ghi được dữ liệu thuộc chi nhánh của mình.
 - `ADMIN` có thể chuyển chi nhánh qua `POST /api/auth/switch-branch` (hoặc `POST /api/branches/:id/switch`), hoặc truyền `?branchId=<id>` / header `x-branch-id: <id>` để thao tác riêng trên từng chi nhánh.
 

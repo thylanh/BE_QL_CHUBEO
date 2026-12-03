@@ -5,8 +5,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { BranchScope } from '../../shared/branch-context';
 import { DatabaseService } from '../../shared/database.service';
-import { TenantScope } from '../../shared/tenant-context';
 
 export type OrderStatus =
   'PENDING' | 'CONFIRMED' | 'PROCESSING' | 'COMPLETED' | 'CANCELLED';
@@ -118,7 +118,7 @@ export class OrdersStoreService {
   }
 
   //danh sách đơn hàng
-  async listOrders(period: OrderPeriod = 'month', scope: TenantScope) {
+  async listOrders(period: OrderPeriod = 'month', scope: BranchScope) {
     await this.cleanupExpiredOrders();
     const periodFilter: Record<OrderPeriod, string> = {
       today:
@@ -127,21 +127,21 @@ export class OrdersStoreService {
       month: "o.created_at >= date_trunc('month', CURRENT_DATE)",
     };
     const result = await this.database.query<OrderRow>(
-      `${orderQuery} WHERE o.tenant_id = $1 AND o.branch_id = $2 AND ${periodFilter[period]}`,
-      [scope.tenantId, scope.branchId],
+      `${orderQuery} WHERE o.branch_id = $1 AND ${periodFilter[period]}`,
+      [scope.branchId],
     );
     return groupOrders(result.rows);
   }
 
-  async getOrder(id: string, scope: TenantScope) {
+  async getOrder(id: string, scope: BranchScope) {
     const result = await this.database.query<OrderRow>(
-      `${orderQuery} WHERE o.id = $1 AND o.tenant_id = $2 AND o.branch_id = $3`,
-      [id, scope.tenantId, scope.branchId],
+      `${orderQuery} WHERE o.id = $1 AND o.branch_id = $2`,
+      [id, scope.branchId],
     );
     return groupOrders(result.rows)[0];
   }
 
-  async getOrderReceipt(id: string, scope: TenantScope): Promise<OrderReceipt> {
+  async getOrderReceipt(id: string, scope: BranchScope): Promise<OrderReceipt> {
     const order = await this.getOrder(id, scope);
     if (!order) throw new NotFoundException('Không tìm thấy đơn hàng');
 
@@ -152,8 +152,8 @@ export class OrdersStoreService {
       address: string;
       phone: string;
     }>(
-      'SELECT id, code, name, address, phone FROM branches WHERE id = $1 AND tenant_id = $2 LIMIT 1',
-      [scope.branchId, scope.tenantId],
+      'SELECT id, code, name, address, phone FROM branches WHERE id = $1 LIMIT 1',
+      [scope.branchId],
     );
     const branch = branchResult.rows[0];
 
@@ -215,7 +215,7 @@ export class OrdersStoreService {
   async createOrder(
     input: CreateOrderInput,
     createdBy: string,
-    scope: TenantScope,
+    scope: BranchScope,
   ) {
     const id = randomUUID();
     const serviceFee = input.serviceFee;
@@ -229,8 +229,8 @@ export class OrdersStoreService {
         price: number;
         active: boolean;
       }>(
-        'SELECT id, name, price::float8 AS price, active FROM menu_items WHERE id = ANY($1) AND tenant_id = $2 AND branch_id = $3 ORDER BY id FOR UPDATE',
-        [menuItemIds, scope.tenantId, scope.branchId],
+        'SELECT id, name, price::float8 AS price, active FROM menu_items WHERE id = ANY($1) AND branch_id = $2 ORDER BY id FOR UPDATE',
+        [menuItemIds, scope.branchId],
       );
       const menuItems = new Map(menuResult.rows.map((item) => [item.id, item]));
       if (menuItems.size !== menuItemIds.length)
@@ -252,8 +252,8 @@ export class OrdersStoreService {
         name: string;
         quantity: number;
       }>(
-        'SELECT id, name, quantity::float8 AS quantity FROM inventory WHERE id = ANY($1) AND tenant_id = $2 AND branch_id = $3 ORDER BY id FOR UPDATE',
-        [ingredientIds, scope.tenantId, scope.branchId],
+        'SELECT id, name, quantity::float8 AS quantity FROM inventory WHERE id = ANY($1) AND branch_id = $2 ORDER BY id FOR UPDATE',
+        [ingredientIds, scope.branchId],
       );
       const ingredientInfo = new Map(
         ingredientResult.rows.map((ingredient) => [
@@ -313,16 +313,15 @@ export class OrdersStoreService {
       );
       for (const [ingredientId, amount] of ingredientDemand)
         await client.query(
-          'UPDATE inventory SET quantity = quantity - $2, updated_at = NOW() WHERE id = $1 AND tenant_id = $3 AND branch_id = $4',
-          [ingredientId, amount, scope.tenantId, scope.branchId],
+          'UPDATE inventory SET quantity = quantity - $2, updated_at = NOW() WHERE id = $1 AND branch_id = $3',
+          [ingredientId, amount, scope.branchId],
         );
 
       const code = 'HD' + '-' + id.split('-')[3];
       await client.query(
-        'INSERT INTO orders (id, tenant_id, branch_id, code, table_name, order_type, customer_count, total, service_fee, status, note, inventory_deducted, created_by, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW())',
+        'INSERT INTO orders (id, branch_id, code, table_name, order_type, customer_count, total, service_fee, status, note, inventory_deducted, created_by, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW(), NOW())',
         [
           id,
-          scope.tenantId,
           scope.branchId,
           code,
           input.table,
@@ -351,18 +350,18 @@ export class OrdersStoreService {
         );
 
       const created = await client.query<OrderRow>(
-        `${orderQuery} WHERE o.id = $1 AND o.tenant_id = $2 AND o.branch_id = $3`,
-        [id, scope.tenantId, scope.branchId],
+        `${orderQuery} WHERE o.id = $1 AND o.branch_id = $2`,
+        [id, scope.branchId],
       );
       return groupOrders(created.rows)[0];
     });
   }
   //cập nhật trạng thái đơn hàng
-  async updateOrderStatus(id: string, status: OrderStatus, scope: TenantScope) {
+  async updateOrderStatus(id: string, status: OrderStatus, scope: BranchScope) {
     return this.database.transaction(async (client) => {
       const result = await client.query<Order>(
-        'SELECT id, status FROM orders WHERE id = $1 AND tenant_id = $2 AND branch_id = $3 FOR UPDATE',
-        [id, scope.tenantId, scope.branchId],
+        'SELECT id, status FROM orders WHERE id = $1 AND branch_id = $2 FOR UPDATE',
+        [id, scope.branchId],
       );
       const order = result.rows[0];
       if (!order) return undefined;
@@ -378,24 +377,19 @@ export class OrdersStoreService {
         for (const line of lines.rows) {
           for (const ingredient of line.ingredients) {
             await client.query(
-              'UPDATE inventory SET quantity = quantity + $2, updated_at = NOW() WHERE id = $1 AND tenant_id = $3 AND branch_id = $4',
-              [
-                ingredient.ingredientId,
-                ingredient.amount,
-                scope.tenantId,
-                scope.branchId,
-              ],
+              'UPDATE inventory SET quantity = quantity + $2, updated_at = NOW() WHERE id = $1 AND branch_id = $3',
+              [ingredient.ingredientId, ingredient.amount, scope.branchId],
             );
           }
         }
       }
       await client.query(
-        "UPDATE orders SET status = $2, updated_at = NOW(), completed_at = CASE WHEN $2 = 'COMPLETED' THEN NOW() ELSE completed_at END, cancelled_at = CASE WHEN $2 = 'CANCELLED' THEN NOW() ELSE cancelled_at END WHERE id = $1 AND tenant_id = $3 AND branch_id = $4",
-        [id, status, scope.tenantId, scope.branchId],
+        "UPDATE orders SET status = $2, updated_at = NOW(), completed_at = CASE WHEN $2 = 'COMPLETED' THEN NOW() ELSE completed_at END, cancelled_at = CASE WHEN $2 = 'CANCELLED' THEN NOW() ELSE cancelled_at END WHERE id = $1 AND branch_id = $3",
+        [id, status, scope.branchId],
       );
       const updated = await client.query<OrderRow>(
-        `${orderQuery} WHERE o.id = $1 AND o.tenant_id = $2 AND o.branch_id = $3`,
-        [id, scope.tenantId, scope.branchId],
+        `${orderQuery} WHERE o.id = $1 AND o.branch_id = $2`,
+        [id, scope.branchId],
       );
       return groupOrders(updated.rows)[0];
     });
@@ -404,11 +398,11 @@ export class OrdersStoreService {
   async revenue(
     from: string | undefined,
     to: string | undefined,
-    scope: TenantScope,
+    scope: BranchScope,
   ) {
     const result = await this.database.query<OrderRow>(
-      `${orderQuery} WHERE o.tenant_id = $1 AND o.branch_id = $2 AND o.status = 'COMPLETED' AND ($3::date IS NULL OR o.created_at >= $3::date) AND ($4::date IS NULL OR o.created_at < ($4::date + INTERVAL '1 day'))`,
-      [scope.tenantId, scope.branchId, from ?? null, to ?? null],
+      `${orderQuery} WHERE o.branch_id = $1 AND o.status = 'COMPLETED' AND ($2::date IS NULL OR o.created_at >= $2::date) AND ($3::date IS NULL OR o.created_at < ($3::date + INTERVAL '1 day'))`,
+      [scope.branchId, from ?? null, to ?? null],
     );
     const orders = groupOrders(result.rows);
     return {
@@ -424,7 +418,7 @@ export class OrdersStoreService {
   async bestSelling(
     from: string | undefined,
     to: string | undefined,
-    scope: TenantScope,
+    scope: BranchScope,
   ) {
     const result = await this.database.query<{
       menuItemId: string;
@@ -437,16 +431,15 @@ export class OrdersStoreService {
               SUM(oi.total)::float8 AS revenue
        FROM orders o
        JOIN order_items oi ON oi.order_id = o.id
-       WHERE o.tenant_id = $1
-         AND o.branch_id = $2
+       WHERE o.branch_id = $1
          AND o.status = 'COMPLETED'
          AND oi.menu_item_id IS NOT NULL
-         AND ($3::date IS NULL OR o.created_at >= $3::date)
-         AND ($4::date IS NULL OR o.created_at < ($4::date + INTERVAL '1 day'))
+         AND ($2::date IS NULL OR o.created_at >= $2::date)
+         AND ($3::date IS NULL OR o.created_at < ($3::date + INTERVAL '1 day'))
        GROUP BY oi.menu_item_id
        ORDER BY SUM(oi.quantity) DESC, SUM(oi.total) DESC, MAX(oi.name) ASC
        LIMIT 5`,
-      [scope.tenantId, scope.branchId, from ?? null, to ?? null],
+      [scope.branchId, from ?? null, to ?? null],
     );
     return result.rows;
   }

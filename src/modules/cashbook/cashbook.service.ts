@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, OnModuleInit } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { BranchScope } from '../../shared/branch-context';
 import { DatabaseService } from '../../shared/database.service';
-import { TenantScope } from '../../shared/tenant-context';
 
 export type CashbookType = 'INCOME' | 'EXPENSE';
 export type CashbookCategory = 'MISC_PURCHASE' | 'SCRAP_SALE' | 'OTHER';
@@ -40,7 +40,6 @@ export class CashbookService implements OnModuleInit {
     await this.database.query(`
       CREATE TABLE IF NOT EXISTS shop_cashbook_entries (
         id TEXT PRIMARY KEY,
-        tenant_id TEXT,
         branch_id TEXT,
         type TEXT NOT NULL CHECK (type IN ('INCOME', 'EXPENSE')),
         category TEXT NOT NULL CHECK (
@@ -56,14 +55,13 @@ export class CashbookService implements OnModuleInit {
     `);
     await this.database.query(`
       ALTER TABLE shop_cashbook_entries
-        ADD COLUMN IF NOT EXISTS tenant_id TEXT,
         ADD COLUMN IF NOT EXISTS branch_id TEXT
     `);
     await this.database.query(
       'CREATE INDEX IF NOT EXISTS shop_cashbook_entries_occurred_at_idx ON shop_cashbook_entries (occurred_at DESC)',
     );
     await this.database.query(
-      'CREATE INDEX IF NOT EXISTS shop_cashbook_entries_scope_occurred_at_idx ON shop_cashbook_entries (tenant_id, branch_id, occurred_at DESC)',
+      'CREATE INDEX IF NOT EXISTS shop_cashbook_entries_branch_occurred_at_idx ON shop_cashbook_entries (branch_id, occurred_at DESC)',
     );
   }
 
@@ -73,7 +71,7 @@ export class CashbookService implements OnModuleInit {
       from?: string;
       to?: string;
     } = {},
-    scope: TenantScope,
+    scope: BranchScope,
   ) {
     validateDateRange(input.from, input.to);
     const result = await this.database.query<CashbookRow>(
@@ -82,15 +80,13 @@ export class CashbookService implements OnModuleInit {
                amount::float8 AS amount, occurred_at AS "occurredAt", note,
                created_by AS "createdBy", created_at AS "createdAt"
         FROM shop_cashbook_entries
-        WHERE tenant_id = $1
-          AND branch_id = $2
-          AND ($3::text IS NULL OR type = $3)
-          AND ($4::date IS NULL OR occurred_at >= $4::date)
-          AND ($5::date IS NULL OR occurred_at < ($5::date + INTERVAL '1 day'))
+        WHERE branch_id = $1
+          AND ($2::text IS NULL OR type = $2)
+          AND ($3::date IS NULL OR occurred_at >= $3::date)
+          AND ($4::date IS NULL OR occurred_at < ($4::date + INTERVAL '1 day'))
         ORDER BY occurred_at DESC, created_at DESC
       `,
       [
-        scope.tenantId,
         scope.branchId,
         input.type ?? null,
         input.from ?? null,
@@ -125,7 +121,7 @@ export class CashbookService implements OnModuleInit {
       note?: string;
     },
     createdBy: string,
-    scope: TenantScope,
+    scope: BranchScope,
   ): Promise<CashbookEntry> {
     const occurredAt = input.occurredAt
       ? new Date(input.occurredAt)
@@ -137,16 +133,15 @@ export class CashbookService implements OnModuleInit {
     const result = await this.database.query<CashbookRow>(
       `
         INSERT INTO shop_cashbook_entries (
-          id, tenant_id, branch_id, type, category, description, amount, occurred_at, note, created_by
+          id, branch_id, type, category, description, amount, occurred_at, note, created_by
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         RETURNING id, branch_id AS "branchId", type, category, description,
                   amount::float8 AS amount, occurred_at AS "occurredAt", note,
                   created_by AS "createdBy", created_at AS "createdAt"
       `,
       [
         randomUUID(),
-        scope.tenantId,
         scope.branchId,
         input.type,
         input.category,

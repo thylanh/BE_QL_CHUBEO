@@ -5,8 +5,8 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { BranchScope } from '../../shared/branch-context';
 import { DatabaseService } from '../../shared/database.service';
-import { TenantScope } from '../../shared/tenant-context';
 
 export type CalendarColor = 'danger' | 'success' | 'warning' | 'primary';
 
@@ -49,7 +49,7 @@ export class CalendarStoreService {
   async list(
     from: string | undefined,
     to: string | undefined,
-    scope: TenantScope,
+    scope: BranchScope,
   ): Promise<CalendarEvent[]> {
     const startDate = parseDate(from, startOfMonth(new Date()));
     const endDate = parseDate(to, endOfMonth(new Date()));
@@ -61,18 +61,12 @@ export class CalendarStoreService {
       `
         SELECT id, branch_id AS "branchId", title, start, "end", calendar
         FROM calendar_events
-        WHERE tenant_id = $1
-          AND branch_id = $2
-          AND start <= $4
-          AND COALESCE("end", start) >= $3
+        WHERE branch_id = $1
+          AND start <= $3
+          AND COALESCE("end", start) >= $2
         ORDER BY start ASC, id ASC
       `,
-      [
-        scope.tenantId,
-        scope.branchId,
-        formatDate(startDate),
-        formatDate(endDate),
-      ],
+      [scope.branchId, formatDate(startDate), formatDate(endDate)],
     );
 
     return result.rows.map(mapRow);
@@ -80,18 +74,17 @@ export class CalendarStoreService {
 
   async create(
     input: Partial<CreateCalendarInput> = {},
-    scope: TenantScope,
+    scope: BranchScope,
   ): Promise<CalendarEvent> {
     const payload = validateEventInput(input);
     const result = await this.database.query<CalendarRow>(
       `
-        INSERT INTO calendar_events (id, tenant_id, branch_id, title, start, "end", calendar)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        INSERT INTO calendar_events (id, branch_id, title, start, "end", calendar)
+        VALUES ($1, $2, $3, $4, $5, $6)
         RETURNING id, branch_id AS "branchId", title, start, "end", calendar
       `,
       [
         payload.id ?? randomUUID(),
-        scope.tenantId,
         scope.branchId,
         payload.title,
         payload.start,
@@ -105,11 +98,11 @@ export class CalendarStoreService {
   async update(
     id: string,
     input: Partial<CreateCalendarInput> = {},
-    scope: TenantScope,
+    scope: BranchScope,
   ): Promise<CalendarEvent> {
     const existing = await this.database.query<CalendarRow>(
-      'SELECT id, branch_id AS "branchId", title, start, "end", calendar FROM calendar_events WHERE id = $1 AND tenant_id = $2 AND branch_id = $3',
-      [id, scope.tenantId, scope.branchId],
+      'SELECT id, branch_id AS "branchId", title, start, "end", calendar FROM calendar_events WHERE id = $1 AND branch_id = $2',
+      [id, scope.branchId],
     );
 
     if (existing.rowCount === 0) {
@@ -130,16 +123,15 @@ export class CalendarStoreService {
     const result = await this.database.query<CalendarRow>(
       `
         UPDATE calendar_events
-        SET title = $4,
-            start = $5,
-            "end" = $6,
-            calendar = $7
-        WHERE id = $1 AND tenant_id = $2 AND branch_id = $3
+        SET title = $3,
+            start = $4,
+            "end" = $5,
+            calendar = $6
+        WHERE id = $1 AND branch_id = $2
         RETURNING id, branch_id AS "branchId", title, start, "end", calendar
       `,
       [
         id,
-        scope.tenantId,
         scope.branchId,
         payload.title,
         payload.start,
@@ -151,14 +143,14 @@ export class CalendarStoreService {
     return mapRow(result.rows[0]);
   }
 
-  async delete(id: string, scope: TenantScope): Promise<CalendarEvent> {
+  async delete(id: string, scope: BranchScope): Promise<CalendarEvent> {
     const result = await this.database.query<CalendarRow>(
       `
         DELETE FROM calendar_events
-        WHERE id = $1 AND tenant_id = $2 AND branch_id = $3
+        WHERE id = $1 AND branch_id = $2
         RETURNING id, branch_id AS "branchId", title, start, "end", calendar
       `,
-      [id, scope.tenantId, scope.branchId],
+      [id, scope.branchId],
     );
 
     if (result.rowCount === 0) {

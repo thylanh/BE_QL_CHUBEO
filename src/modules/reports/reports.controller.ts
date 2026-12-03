@@ -1,8 +1,8 @@
 import { Controller, Get, Query, Req, UseGuards } from '@nestjs/common';
 import {
   type AuthenticatedRequest,
-  TenantContextService,
-} from '../../shared/tenant-context';
+  BranchContextService,
+} from '../../shared/branch-context';
 import { AuthGuard, Roles } from '../auth/auth.guard';
 import { ReportsStoreService } from './reports.service';
 
@@ -12,7 +12,7 @@ import { ReportsStoreService } from './reports.service';
 export class ReportsController {
   constructor(
     private readonly store: ReportsStoreService,
-    private readonly tenantContext: TenantContextService,
+    private readonly branchContext: BranchContextService,
   ) {}
 
   @Get('revenue')
@@ -22,7 +22,7 @@ export class ReportsController {
     @Query('to') to?: string,
     @Query('branchId') branchId?: string,
   ) {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.store.revenue(from, to, scope);
   }
 
@@ -33,7 +33,7 @@ export class ReportsController {
     @Query('to') to?: string,
     @Query('branchId') branchId?: string,
   ) {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.store.bestSelling(from, to, scope);
   }
 }

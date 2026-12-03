@@ -10,8 +10,8 @@ import {
 } from '@nestjs/common';
 import {
   type AuthenticatedRequest,
-  TenantContextService,
-} from '../../shared/tenant-context';
+  BranchContextService,
+} from '../../shared/branch-context';
 import { AuthGuard, Roles } from '../auth/auth.guard';
 import { PayrollService } from './payroll.service';
 
@@ -20,7 +20,7 @@ import { PayrollService } from './payroll.service';
 export class PayrollController {
   constructor(
     private readonly payrollService: PayrollService,
-    private readonly tenantContext: TenantContextService,
+    private readonly branchContext: BranchContextService,
   ) {}
 
   @Get()
@@ -35,7 +35,7 @@ export class PayrollController {
       throw new BadRequestException('month phải có định dạng YYYY-MM');
     }
 
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.payrollService.listPayroll(employeeId, month, scope);
   }
 
@@ -66,7 +66,7 @@ export class PayrollController {
       throw new BadRequestException('month phải có định dạng YYYY-MM');
     }
 
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.payrollService.calculatePayroll(
       employeeId,
       {

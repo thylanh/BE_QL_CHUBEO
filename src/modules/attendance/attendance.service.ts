@@ -4,8 +4,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { BranchScope } from '../../shared/branch-context';
 import { DatabaseService } from '../../shared/database.service';
-import { TenantScope } from '../../shared/tenant-context';
 
 export type AttendanceStatus = 'PRESENT' | 'LATE' | 'ABSENT' | 'LEAVE';
 
@@ -25,7 +25,7 @@ export interface AttendanceRecord {
 export class AttendanceService {
   constructor(private readonly database: DatabaseService) {}
 
-  async listAttendance(employeeId: string | undefined, scope: TenantScope) {
+  async listAttendance(employeeId: string | undefined, scope: BranchScope) {
     const tableName = await this.resolveTableName(
       'attendance',
       'employee_attendance',
@@ -45,12 +45,11 @@ export class AttendanceService {
                  a.updated_at AS "updatedAt"
           FROM employee_attendance a
           JOIN employees e ON e.id::text = a.employee_id::text
-          WHERE e.tenant_id = $1
-            AND e.branch_id = $2
-            AND ($3::uuid IS NULL OR a.employee_id = $3::uuid)
+          WHERE e.branch_id = $1
+            AND ($2::uuid IS NULL OR a.employee_id = $2::uuid)
           ORDER BY a.work_date DESC, a.created_at DESC
         `,
-        [scope.tenantId, scope.branchId, employeeId ?? null],
+        [scope.branchId, employeeId ?? null],
       );
 
       return result.rows.map((row) => this.mapAttendance(row));
@@ -68,12 +67,11 @@ export class AttendanceService {
                a.updated_at AS "updatedAt"
         FROM attendance a
         JOIN employees e ON e.id::text = a.employee_id::text
-        WHERE e.tenant_id = $1
-          AND e.branch_id = $2
-          AND ($3::text IS NULL OR a.employee_id::text = $3::text)
+        WHERE e.branch_id = $1
+          AND ($2::text IS NULL OR a.employee_id::text = $2::text)
         ORDER BY a.check_in DESC NULLS LAST
       `,
-      [scope.tenantId, scope.branchId, employeeId ?? null],
+      [scope.branchId, employeeId ?? null],
     );
 
     return result.rows.map((row) => this.mapAttendance(row));
@@ -82,7 +80,7 @@ export class AttendanceService {
   async checkIn(
     employeeId: string,
     note: string | undefined,
-    scope: TenantScope,
+    scope: BranchScope,
   ) {
     const employee = await this.getEmployee(employeeId, scope);
     const tableName = await this.resolveTableName(
@@ -108,12 +106,11 @@ export class AttendanceService {
       await this.database.query(
         `
           INSERT INTO employee_attendance (
-            id, tenant_id, branch_id, employee_id, work_date, check_in, check_out, hours_worked, status, note, created_at, updated_at
-          ) VALUES ($1, $2, $3, $4, $5, $6, NULL, 0, $7, $8, NOW(), NOW())
+            id, branch_id, employee_id, work_date, check_in, check_out, hours_worked, status, note, created_at, updated_at
+          ) VALUES ($1, $2, $3, $4, $5, NULL, 0, $6, $7, NOW(), NOW())
         `,
         [
           id,
-          scope.tenantId,
           scope.branchId,
           employee.id,
           checkIn.toISOString().slice(0, 10),
@@ -148,12 +145,11 @@ export class AttendanceService {
     await this.database.query(
       `
         INSERT INTO attendance (
-          id, tenant_id, branch_id, employee_id, check_in, check_out, total_minutes, status, note, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, NULL, 0, $6, $7, NOW(), NOW())
+          id, branch_id, employee_id, check_in, check_out, total_minutes, status, note, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, NULL, 0, $5, $6, NOW(), NOW())
       `,
       [
         id,
-        scope.tenantId,
         scope.branchId,
         employee.id,
         checkIn.toISOString(),
@@ -173,7 +169,7 @@ export class AttendanceService {
   async checkOut(
     employeeId: string,
     note: string | undefined,
-    scope: TenantScope,
+    scope: BranchScope,
   ) {
     await this.getEmployee(employeeId, scope);
     const tableName = await this.resolveTableName(
@@ -312,10 +308,10 @@ export class AttendanceService {
     return primary;
   }
 
-  private async getEmployee(employeeId: string, scope: TenantScope) {
+  private async getEmployee(employeeId: string, scope: BranchScope) {
     const result = await this.database.query<{ id: string }>(
-      'SELECT id FROM employees WHERE id = $1 AND tenant_id = $2 AND branch_id = $3',
-      [employeeId, scope.tenantId, scope.branchId],
+      'SELECT id FROM employees WHERE id = $1 AND branch_id = $2',
+      [employeeId, scope.branchId],
     );
 
     if (!result.rowCount) {

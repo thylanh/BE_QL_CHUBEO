@@ -8,44 +8,30 @@ import { Request } from 'express';
 import { DatabaseService } from './database.service';
 import { User } from './store.service';
 
-export type TenantScope = {
-  tenantId: string;
+export type BranchScope = {
   branchId: string;
 };
 
 export type AuthenticatedRequest = Request & { user: User };
 
-export function isTenantScoped(
-  value: Partial<TenantScope> | undefined,
-): value is TenantScope {
-  return !!value?.tenantId && !!value?.branchId;
+export function isBranchScoped(
+  value: Partial<BranchScope> | undefined,
+): value is BranchScope {
+  return !!value?.branchId;
 }
 
-export function tenantScopeClause(
-  alias = 't',
-  tenantParam = '$1',
-  branchParam = '$2',
-) {
-  return `${alias}.tenant_id = ${tenantParam} AND ${alias}.branch_id = ${branchParam}`;
+export function branchScopeClause(alias = 't', branchParam = '$1') {
+  return `${alias}.branch_id = ${branchParam}`;
 }
 
 @Injectable()
-export class TenantContextService {
+export class BranchContextService {
   constructor(private readonly database: DatabaseService) {}
-
-  resolveTenantId(request: AuthenticatedRequest): string {
-    const tenantId = request.user?.tenantId?.trim();
-    if (!tenantId) {
-      throw new ForbiddenException('Tài khoản chưa được gán doanh nghiệp');
-    }
-    return tenantId;
-  }
 
   async resolveScope(
     request: AuthenticatedRequest,
     requestedBranchId?: string,
-  ): Promise<TenantScope> {
-    const tenantId = this.resolveTenantId(request);
+  ): Promise<BranchScope> {
     const headerBranchId = extractHeaderBranchId(request);
 
     if (requestedBranchId !== undefined && !requestedBranchId.trim()) {
@@ -61,25 +47,24 @@ export class TenantContextService {
           'Bạn không có quyền truy cập chi nhánh khác',
         );
       }
-      await this.assertBranchInTenant(tenantId, overrideBranchId);
-      return { tenantId, branchId: overrideBranchId };
+      await this.assertBranchExists(overrideBranchId);
+      return { branchId: overrideBranchId };
     }
 
     if (!sessionBranchId) {
       throw new ForbiddenException('Tài khoản chưa được gán chi nhánh');
     }
 
-    return { tenantId, branchId: sessionBranchId };
+    return { branchId: sessionBranchId };
   }
 
-  async assertBranchInTenant(
-    tenantId: string,
+  async assertBranchExists(
     branchId: string,
     requireActive = false,
   ): Promise<{ id: string; status: string }> {
     const result = await this.database.query<{ id: string; status: string }>(
-      'SELECT id, status FROM branches WHERE id = $1 AND tenant_id = $2 LIMIT 1',
-      [branchId, tenantId],
+      'SELECT id, status FROM branches WHERE id = $1 LIMIT 1',
+      [branchId],
     );
     const branch = result.rows[0];
     if (!branch) {

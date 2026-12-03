@@ -13,8 +13,8 @@ import {
 } from '@nestjs/common';
 import {
   type AuthenticatedRequest,
-  TenantContextService,
-} from '../../shared/tenant-context';
+  BranchContextService,
+} from '../../shared/branch-context';
 import { AuthGuard, Roles } from '../auth/auth.guard';
 import { UserService } from './user.service';
 
@@ -22,18 +22,14 @@ import { UserService } from './user.service';
 export class UserController {
   constructor(
     private readonly userService: UserService,
-    private readonly tenantContext: TenantContextService,
+    private readonly branchContext: BranchContextService,
   ) {}
 
   @Get()
   @UseGuards(AuthGuard)
   @Roles('ADMIN')
-  async listUsers(
-    @Req() request: AuthenticatedRequest,
-    @Query('branchId') branchId?: string,
-  ) {
-    const tenantId = this.tenantContext.resolveTenantId(request);
-    return this.userService.listUsers(tenantId, branchId);
+  async listUsers(@Query('branchId') branchId?: string) {
+    return this.userService.listUsers(branchId);
   }
 
   @Post('register')
@@ -66,14 +62,17 @@ export class UserController {
       throw new BadRequestException('Vai trò không hợp lệ');
     }
 
-    const scope = await this.tenantContext.resolveScope(
+    const scope = await this.branchContext.resolveScope(
       request,
       body?.branchId,
     );
-    return this.userService.register(
-      { username, password, name, role, branchId: scope.branchId },
-      scope.tenantId,
-    );
+    return this.userService.register({
+      username,
+      password,
+      name,
+      role,
+      branchId: scope.branchId,
+    });
   }
 
   @Patch(':id')
@@ -81,7 +80,6 @@ export class UserController {
   @Roles('ADMIN')
   async updateUser(
     @Param('id') id: string,
-    @Req() request: AuthenticatedRequest,
     @Body()
     body: {
       username?: string;
@@ -92,18 +90,13 @@ export class UserController {
       branchId?: string;
     } = {},
   ) {
-    const tenantId = this.tenantContext.resolveTenantId(request);
-    return this.userService.updateUser(id, body, tenantId);
+    return this.userService.updateUser(id, body);
   }
 
   @Delete(':id')
   @UseGuards(AuthGuard)
   @Roles('ADMIN')
-  async deleteUser(
-    @Param('id') id: string,
-    @Req() request: AuthenticatedRequest,
-  ) {
-    const tenantId = this.tenantContext.resolveTenantId(request);
-    return this.userService.deleteUser(id, tenantId);
+  async deleteUser(@Param('id') id: string) {
+    return this.userService.deleteUser(id);
   }
 }

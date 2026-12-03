@@ -13,10 +13,7 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import {
-  type AuthenticatedRequest,
-  TenantContextService,
-} from '../../shared/tenant-context';
+import type { AuthenticatedRequest } from '../../shared/branch-context';
 import { AuthGuard, Roles } from '../auth/auth.guard';
 import { AuthService } from '../auth/auth.service';
 import {
@@ -31,28 +28,19 @@ import {
 export class BranchesController {
   constructor(
     private readonly branches: BranchesService,
-    private readonly tenantContext: TenantContextService,
     private readonly authService: AuthService,
   ) {}
 
   @Get()
   @Roles('ADMIN', 'MANAGER')
-  list(@Req() request: AuthenticatedRequest) {
-    return this.branches.list(this.tenantContext.resolveTenantId(request));
+  list() {
+    return this.branches.list();
   }
 
   @Get('summary')
   @Roles('ADMIN')
-  summarizeAll(
-    @Req() request: AuthenticatedRequest,
-    @Query('from') from?: string,
-    @Query('to') to?: string,
-  ) {
-    return this.branches.summarizeAll(
-      this.tenantContext.resolveTenantId(request),
-      from,
-      to,
-    );
+  summarizeAll(@Query('from') from?: string, @Query('to') to?: string) {
+    return this.branches.summarizeAll(from, to);
   }
 
   @Get(':id/summary')
@@ -68,27 +56,19 @@ export class BranchesController {
         'Bạn không có quyền xem thống kê chi nhánh khác',
       );
     }
-    return this.branches.summarizeOne(
-      id,
-      this.tenantContext.resolveTenantId(request),
-      from,
-      to,
-    );
+    return this.branches.summarizeOne(id, from, to);
   }
 
   @Get(':id')
   @Roles('ADMIN', 'MANAGER')
-  get(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
-    return this.branches.get(id, this.tenantContext.resolveTenantId(request));
+  get(@Param('id') id: string) {
+    return this.branches.get(id);
   }
 
   @Post()
   @Roles('ADMIN')
-  create(@Body() body: unknown = {}, @Req() request: AuthenticatedRequest) {
-    return this.branches.create(
-      this.tenantContext.resolveTenantId(request),
-      validateCreateInput(body),
-    );
+  create(@Body() body: unknown = {}) {
+    return this.branches.create(validateCreateInput(body));
   }
 
   @Post(':id/switch')
@@ -104,25 +84,14 @@ export class BranchesController {
 
   @Patch(':id')
   @Roles('ADMIN')
-  update(
-    @Param('id') id: string,
-    @Body() body: unknown = {},
-    @Req() request: AuthenticatedRequest,
-  ) {
-    return this.branches.update(
-      id,
-      this.tenantContext.resolveTenantId(request),
-      validateUpdateInput(body),
-    );
+  update(@Param('id') id: string, @Body() body: unknown = {}) {
+    return this.branches.update(id, validateUpdateInput(body));
   }
 
   @Delete(':id')
   @Roles('ADMIN')
-  delete(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
-    return this.branches.delete(
-      id,
-      this.tenantContext.resolveTenantId(request),
-    );
+  delete(@Param('id') id: string) {
+    return this.branches.delete(id);
   }
 }
 

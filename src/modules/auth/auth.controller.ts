@@ -8,7 +8,7 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import type { AuthenticatedRequest } from '../../shared/tenant-context';
+import type { AuthenticatedRequest } from '../../shared/branch-context';
 import { AuthGuard, Roles } from './auth.guard';
 import { AuthService } from './auth.service';
 

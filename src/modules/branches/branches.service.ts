@@ -103,8 +103,7 @@ const branchSelect = `
          COALESCE((
            SELECT COUNT(*)::int
            FROM employees e
-           WHERE e.tenant_id::text = b.tenant_id::text
-             AND e.branch_id::text = b.id::text
+           WHERE e.branch_id::text = b.id::text
              AND e.status <> 'RESIGNED'
          ), 0)::int AS "employeeCount",
          b.is_headquarters AS "isHeadquarters",
@@ -117,29 +116,27 @@ const branchSelect = `
 export class BranchesService {
   constructor(private readonly database: DatabaseService) {}
 
-  async list(tenantId: string): Promise<Branch[]> {
+  async list(): Promise<Branch[]> {
     const result = await this.database.query<BranchRow>(
       `${branchSelect}
-       WHERE b.tenant_id = $1
        ORDER BY b.is_headquarters DESC, b.name ASC`,
-      [tenantId],
     );
     return result.rows.map(mapBranch);
   }
 
-  async get(id: string, tenantId: string): Promise<Branch> {
+  async get(id: string): Promise<Branch> {
     const result = await this.database.query<BranchRow>(
-      `${branchSelect} WHERE b.id = $1 AND b.tenant_id = $2`,
-      [id, tenantId],
+      `${branchSelect} WHERE b.id = $1`,
+      [id],
     );
     const branch = result.rows[0];
     if (!branch) throw new NotFoundException('Không tìm thấy chi nhánh');
     return mapBranch(branch);
   }
 
-  async summarizeAll(tenantId: string, from?: string, to?: string) {
+  async summarizeAll(from?: string, to?: string) {
     validateDateRange(from, to);
-    const rows = await this.querySummaryRows(tenantId, null, from, to);
+    const rows = await this.querySummaryRows(null, from, to);
     return {
       from: from ?? null,
       to: to ?? null,
@@ -149,18 +146,17 @@ export class BranchesService {
 
   async summarizeOne(
     id: string,
-    tenantId: string,
     from?: string,
     to?: string,
   ): Promise<BranchSummary> {
     validateDateRange(from, to);
-    const rows = await this.querySummaryRows(tenantId, id, from, to);
+    const rows = await this.querySummaryRows(id, from, to);
     const row = rows[0];
     if (!row) throw new NotFoundException('Không tìm thấy chi nhánh');
     return mapSummaryRow(row, from, to);
   }
 
-  async create(tenantId: string, input: CreateBranchInput): Promise<Branch> {
+  async create(input: CreateBranchInput): Promise<Branch> {
     const code = requiredText(input.code, 'Mã chi nhánh');
     const name = requiredText(input.name, 'Tên chi nhánh');
     const address = requiredText(input.address, 'Địa chỉ');
@@ -178,16 +174,15 @@ export class BranchesService {
       const branch = await this.database.transaction(async (client) => {
         if (isHeadquarters) {
           await client.query(
-            'UPDATE branches SET is_headquarters = FALSE, updated_at = NOW() WHERE tenant_id = $1 AND is_headquarters = TRUE',
-            [tenantId],
+            'UPDATE branches SET is_headquarters = FALSE, updated_at = NOW() WHERE is_headquarters = TRUE',
           );
         }
 
         const result = await client.query<BranchRow>(
           `INSERT INTO branches (
-             id, tenant_id, code, name, address, phone, manager_name,
+             id, code, name, address, phone, manager_name,
              status, table_count, is_headquarters, created_at, updated_at
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW())
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), NOW())
            RETURNING id, code, name, address, phone, manager_name AS "managerName",
                      status, COALESCE(table_count, 0)::int AS "tableCount",
                      0::int AS "employeeCount",
@@ -195,7 +190,6 @@ export class BranchesService {
                      created_at AS "createdAt", updated_at AS "updatedAt"`,
           [
             id,
-            tenantId,
             code.toUpperCase(),
             name,
             address,
@@ -214,15 +208,11 @@ export class BranchesService {
     }
   }
 
-  async update(
-    id: string,
-    tenantId: string,
-    input: UpdateBranchInput,
-  ): Promise<Branch> {
+  async update(id: string, input: UpdateBranchInput): Promise<Branch> {
     if (input.status !== undefined) validateStatus(input.status);
     if (input.tableCount !== undefined) validateTableCount(input.tableCount);
 
-    const current = await this.get(id, tenantId);
+    const current = await this.get(id);
     const status = input.status ?? current.status;
     const isHeadquarters =
       input.isHeadquarters ??
@@ -260,21 +250,20 @@ export class BranchesService {
       await this.database.transaction(async (client) => {
         if (isHeadquarters) {
           await client.query(
-            'UPDATE branches SET is_headquarters = FALSE, updated_at = NOW() WHERE tenant_id = $1 AND is_headquarters = TRUE AND id <> $2',
-            [tenantId, id],
+            'UPDATE branches SET is_headquarters = FALSE, updated_at = NOW() WHERE is_headquarters = TRUE AND id <> $1',
+            [id],
           );
         }
 
         const result = await client.query<{ id: string }>(
           `UPDATE branches
-           SET code = $3, name = $4, address = $5, phone = $6,
-               manager_name = $7, status = $8, table_count = $9,
-               is_headquarters = $10, updated_at = NOW()
-           WHERE id = $1 AND tenant_id = $2
+           SET code = $2, name = $3, address = $4, phone = $5,
+               manager_name = $6, status = $7, table_count = $8,
+               is_headquarters = $9, updated_at = NOW()
+           WHERE id = $1
            RETURNING id`,
           [
             id,
-            tenantId,
             code,
             name,
             address,
@@ -289,18 +278,18 @@ export class BranchesService {
           throw new NotFoundException('Không tìm thấy chi nhánh');
         }
       });
-      return this.get(id, tenantId);
+      return this.get(id);
     } catch (error) {
       throw translateDatabaseError(error);
     }
   }
 
-  async delete(id: string, tenantId: string) {
+  async delete(id: string) {
     try {
       return await this.database.transaction(async (client) => {
         const branch = await client.query<{ id: string }>(
-          'SELECT id FROM branches WHERE id = $1 AND tenant_id = $2 FOR UPDATE',
-          [id, tenantId],
+          'SELECT id FROM branches WHERE id = $1 FOR UPDATE',
+          [id],
         );
         if (!branch.rows[0]) {
           throw new NotFoundException('Không tìm thấy chi nhánh');
@@ -308,16 +297,16 @@ export class BranchesService {
 
         const references = await client.query<{ count: number | string }>(
           `SELECT (
-             (SELECT COUNT(*) FROM users WHERE branch_id = $1) +
-             (SELECT COUNT(*) FROM sessions WHERE branch_id = $1) +
-             (SELECT COUNT(*) FROM orders WHERE tenant_id = $2 AND branch_id = $1) +
-             (SELECT COUNT(*) FROM inventory WHERE tenant_id = $2 AND branch_id = $1) +
-             (SELECT COUNT(*) FROM menu_items WHERE tenant_id = $2 AND branch_id = $1) +
-             (SELECT COUNT(*) FROM employees WHERE tenant_id = $2 AND branch_id = $1) +
-             (SELECT COUNT(*) FROM shop_cashbook_entries WHERE tenant_id = $2 AND branch_id = $1) +
-             (SELECT COUNT(*) FROM calendar_events WHERE tenant_id = $2 AND branch_id = $1)
+             (SELECT COUNT(*) FROM users WHERE branch_id::text = $1::text) +
+             (SELECT COUNT(*) FROM sessions WHERE branch_id::text = $1::text) +
+             (SELECT COUNT(*) FROM orders WHERE branch_id::text = $1::text) +
+             (SELECT COUNT(*) FROM inventory WHERE branch_id::text = $1::text) +
+             (SELECT COUNT(*) FROM menu_items WHERE branch_id::text = $1::text) +
+             (SELECT COUNT(*) FROM employees WHERE branch_id::text = $1::text) +
+             (SELECT COUNT(*) FROM shop_cashbook_entries WHERE branch_id::text = $1::text) +
+             (SELECT COUNT(*) FROM calendar_events WHERE branch_id::text = $1::text)
            ) AS count`,
-          [id, tenantId],
+          [id],
         );
         if (Number(references.rows[0]?.count ?? 0) > 0) {
           throw new ConflictException(
@@ -325,10 +314,7 @@ export class BranchesService {
           );
         }
 
-        await client.query(
-          'DELETE FROM branches WHERE id = $1 AND tenant_id = $2',
-          [id, tenantId],
-        );
+        await client.query('DELETE FROM branches WHERE id = $1', [id]);
         return { id, message: 'Đã xóa chi nhánh' };
       });
     } catch (error) {
@@ -337,7 +323,6 @@ export class BranchesService {
   }
 
   private async querySummaryRows(
-    tenantId: string,
     branchId: string | null,
     from?: string,
     to?: string,
@@ -370,7 +355,6 @@ export class BranchesService {
         SELECT branch_id::text AS branch_id,
                COUNT(*) FILTER (WHERE status <> 'RESIGNED')::int AS "employeeCount"
         FROM employees
-        WHERE tenant_id::text = $1::text
         GROUP BY branch_id::text
       ) emp ON emp.branch_id = b.id::text
       LEFT JOIN (
@@ -381,9 +365,8 @@ export class BranchesService {
                COUNT(*) FILTER (WHERE status IN ('PENDING', 'CONFIRMED', 'PROCESSING'))::int AS "pendingOrders",
                COUNT(*) FILTER (WHERE status = 'CANCELLED')::int AS "cancelledOrders"
         FROM orders
-        WHERE tenant_id::text = $1::text
-          AND ($3::date IS NULL OR created_at >= $3::date)
-          AND ($4::date IS NULL OR created_at < ($4::date + INTERVAL '1 day'))
+        WHERE ($2::date IS NULL OR created_at >= $2::date)
+          AND ($3::date IS NULL OR created_at < ($3::date + INTERVAL '1 day'))
         GROUP BY branch_id::text
       ) ord ON ord.branch_id = b.id::text
       LEFT JOIN (
@@ -393,7 +376,6 @@ export class BranchesService {
                COUNT(*) FILTER (WHERE quantity <= 0)::int AS "inventoryOutOfStockCount",
                COALESCE(SUM(quantity * cost_price), 0)::float8 AS "inventoryTotalValue"
         FROM inventory
-        WHERE tenant_id::text = $1::text
         GROUP BY branch_id::text
       ) inv ON inv.branch_id = b.id::text
       LEFT JOIN (
@@ -401,23 +383,20 @@ export class BranchesService {
                COALESCE(SUM(amount) FILTER (WHERE type = 'INCOME'), 0)::float8 AS "cashbookIncome",
                COALESCE(SUM(amount) FILTER (WHERE type = 'EXPENSE'), 0)::float8 AS "cashbookExpense"
         FROM shop_cashbook_entries
-        WHERE tenant_id::text = $1::text
-          AND ($3::date IS NULL OR occurred_at >= $3::date)
-          AND ($4::date IS NULL OR occurred_at < ($4::date + INTERVAL '1 day'))
+        WHERE ($2::date IS NULL OR occurred_at >= $2::date)
+          AND ($3::date IS NULL OR occurred_at < ($3::date + INTERVAL '1 day'))
         GROUP BY branch_id::text
       ) cb ON cb.branch_id = b.id::text
       LEFT JOIN (
         SELECT branch_id::text AS branch_id,
                COUNT(*)::int AS "menuCount"
         FROM menu_items
-        WHERE tenant_id::text = $1::text
         GROUP BY branch_id::text
       ) mn ON mn.branch_id = b.id::text
-      WHERE b.tenant_id::text = $1::text
-        AND ($2::text IS NULL OR b.id::text = $2::text)
+      WHERE ($1::text IS NULL OR b.id::text = $1::text)
       ORDER BY b.is_headquarters DESC, b.name ASC
       `,
-      [tenantId, branchId, from ?? null, to ?? null],
+      [branchId, from ?? null, to ?? null],
     );
     return result.rows;
   }
@@ -527,10 +506,13 @@ function translateDatabaseError(error: unknown): unknown {
       'constraint' in error && typeof error.constraint === 'string'
         ? error.constraint
         : undefined;
-    if (constraint === 'branches_one_headquarters_per_tenant') {
-      return new ConflictException('Doanh nghiệp chỉ được có một trụ sở chính');
+    if (
+      constraint === 'branches_one_headquarters_unique' ||
+      constraint === 'branches_one_headquarters_per_tenant'
+    ) {
+      return new ConflictException('Hệ thống chỉ được có một trụ sở chính');
     }
-    return new ConflictException('Mã chi nhánh đã tồn tại trong doanh nghiệp');
+    return new ConflictException('Mã chi nhánh đã tồn tại');
   }
   if (isPostgresError(error, '23503')) {
     return new ConflictException(

@@ -13,8 +13,8 @@ import {
 } from '@nestjs/common';
 import {
   type AuthenticatedRequest,
-  TenantContextService,
-} from '../../shared/tenant-context';
+  BranchContextService,
+} from '../../shared/branch-context';
 import { AuthGuard, Roles } from '../auth/auth.guard';
 import { MenuInput, MenuStoreService } from './menu.service';
 
@@ -23,7 +23,7 @@ import { MenuInput, MenuStoreService } from './menu.service';
 export class MenuController {
   constructor(
     private readonly store: MenuStoreService,
-    private readonly tenantContext: TenantContextService,
+    private readonly branchContext: BranchContextService,
   ) {}
 
   @Get()
@@ -34,7 +34,7 @@ export class MenuController {
   ) {
     if (active !== undefined && active !== 'true' && active !== 'false')
       throw new BadRequestException('active phải là true hoặc false');
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     const activeFilter = active === undefined ? undefined : active === 'true';
     return this.store.listMenuItems(scope, activeFilter);
   }
@@ -45,7 +45,7 @@ export class MenuController {
     @Req() request: AuthenticatedRequest,
     @Query('branchId') branchId?: string,
   ) {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     const item = await this.store.getMenuItem(id, scope);
     if (!item) throw new BadRequestException('Không tìm thấy món');
     return item;
@@ -58,7 +58,7 @@ export class MenuController {
     @Req() request: AuthenticatedRequest,
     @Query('branchId') branchId?: string,
   ) {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.store.createMenuItem(validateMenuInput(body, false), scope);
   }
 
@@ -70,7 +70,7 @@ export class MenuController {
     @Body() body: Partial<MenuInput> = {},
     @Query('branchId') branchId?: string,
   ) {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     const item = await this.store.updateMenuItem(
       id,
       validateMenuInput(body, true),
@@ -87,7 +87,7 @@ export class MenuController {
     @Req() request: AuthenticatedRequest,
     @Query('branchId') branchId?: string,
   ) {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     const item = await this.store.deleteMenuItem(id, scope);
     if (!item)
       throw new BadRequestException('Không tìm thấy món đang hoạt động');

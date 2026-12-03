@@ -12,8 +12,8 @@ import {
 } from '@nestjs/common';
 import {
   type AuthenticatedRequest,
-  TenantContextService,
-} from '../../shared/tenant-context';
+  BranchContextService,
+} from '../../shared/branch-context';
 import { AuthGuard } from '../auth/auth.guard';
 import type { CalendarEvent, CreateCalendarInput } from './calendar.service';
 import { CalendarStoreService } from './calendar.service';
@@ -23,7 +23,7 @@ import { CalendarStoreService } from './calendar.service';
 export class CalendarController {
   constructor(
     private readonly store: CalendarStoreService,
-    private readonly tenantContext: TenantContextService,
+    private readonly branchContext: BranchContextService,
   ) {}
 
   @Get()
@@ -33,7 +33,7 @@ export class CalendarController {
     @Query('to') to?: string,
     @Query('branchId') branchId?: string,
   ): Promise<CalendarEvent[]> {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.store.list(from, to, scope);
   }
 
@@ -43,7 +43,7 @@ export class CalendarController {
     @Body() body: Partial<CreateCalendarInput> = {},
     @Query('branchId') branchId?: string,
   ): Promise<CalendarEvent> {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.store.create(body, scope);
   }
 
@@ -54,7 +54,7 @@ export class CalendarController {
     @Body() body: Partial<CreateCalendarInput> = {},
     @Query('branchId') branchId?: string,
   ): Promise<CalendarEvent> {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.store.update(id, body, scope);
   }
 
@@ -64,7 +64,7 @@ export class CalendarController {
     @Req() request: AuthenticatedRequest,
     @Query('branchId') branchId?: string,
   ): Promise<CalendarEvent> {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.store.delete(id, scope);
   }
 }

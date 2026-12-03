@@ -1,10 +1,10 @@
 import { Global, Module } from '@nestjs/common';
+import { BranchContextService } from './branch-context';
 import { DatabaseService } from './database.service';
-import { TenantContextService } from './tenant-context';
 
 @Global()
 @Module({
-  providers: [DatabaseService, TenantContextService],
-  exports: [DatabaseService, TenantContextService],
+  providers: [DatabaseService, BranchContextService],
+  exports: [DatabaseService, BranchContextService],
 })
 export class DatabaseModule {}

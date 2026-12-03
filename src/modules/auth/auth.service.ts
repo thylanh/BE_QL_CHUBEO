@@ -3,8 +3,8 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
+import { BranchContextService } from '../../shared/branch-context';
 import { User as StoredUser } from '../../shared/store.service';
-import { TenantContextService } from '../../shared/tenant-context';
 import { AuthStoreService } from './store.service';
 
 export interface User {
@@ -14,7 +14,6 @@ export interface User {
   role: 'ADMIN' | 'MANAGER' | 'STAFF';
   status: 'ACTIVE' | 'INACTIVE';
   phone?: string;
-  tenantId?: string;
   branchId?: string;
   createdAt: string;
 }
@@ -23,7 +22,7 @@ export interface User {
 export class AuthService {
   constructor(
     private readonly store: AuthStoreService,
-    private readonly tenantContext: TenantContextService,
+    private readonly branchContext: BranchContextService,
   ) {}
 
   async login(username: string, password: string, requestedBranchId?: string) {
@@ -40,46 +39,30 @@ export class AuthService {
           'Bạn không có quyền đăng nhập vào chi nhánh này',
         );
       }
-      if (!user.tenantId) {
-        throw new ForbiddenException('Tài khoản chưa được gán doanh nghiệp');
-      }
-      await this.tenantContext.assertBranchInTenant(
-        user.tenantId,
-        normalizedBranchId,
-        true,
-      );
+      await this.branchContext.assertBranchExists(normalizedBranchId, true);
       targetBranchId = normalizedBranchId;
     }
 
-    const session = await this.store.createSession(
-      user.id,
-      user.tenantId ?? undefined,
-      targetBranchId,
-    );
-    const tenantId = session.tenantId ?? null;
+    const session = await this.store.createSession(user.id, targetBranchId);
     const branchId = session.branchId ?? null;
-    const branch = await this.store.getBranchInfo(tenantId, branchId);
+    const branch = await this.store.getBranchInfo(branchId);
 
     return {
       accessToken: session.token,
       user: this.publicUser({
         ...user,
-        tenantId: tenantId ?? undefined,
         branchId: branchId ?? undefined,
       }),
-      tenantId,
       branchId,
       branch,
     };
   }
 
   async me(user: StoredUser) {
-    const tenantId = user.tenantId ?? null;
     const branchId = user.branchId ?? null;
-    const branch = await this.store.getBranchInfo(tenantId, branchId);
+    const branch = await this.store.getBranchInfo(branchId);
     return {
       user: this.publicUser(user),
-      tenantId,
       branchId,
       branch,
     };
@@ -89,20 +72,15 @@ export class AuthService {
     if (user.role !== 'ADMIN') {
       throw new ForbiddenException('Chỉ ADMIN mới có quyền chuyển chi nhánh');
     }
-    const tenantId = user.tenantId?.trim();
-    if (!tenantId) {
-      throw new ForbiddenException('Tài khoản chưa được gán doanh nghiệp');
-    }
 
-    await this.tenantContext.assertBranchInTenant(tenantId, branchId, true);
+    await this.branchContext.assertBranchExists(branchId, true);
     await this.store.updateSessionBranch(token, branchId);
-    const branch = await this.store.getBranchInfo(tenantId, branchId);
+    const branch = await this.store.getBranchInfo(branchId);
 
     return {
-      tenantId,
       branchId,
       branch,
-      user: this.publicUser({ ...user, tenantId, branchId }),
+      user: this.publicUser({ ...user, branchId }),
     };
   }
 
@@ -118,7 +96,6 @@ export class AuthService {
       role: user.role,
       status: user.active ? 'ACTIVE' : 'INACTIVE',
       ...(user.phone ? { phone: user.phone } : {}),
-      ...(user.tenantId ? { tenantId: user.tenantId } : {}),
       ...(user.branchId ? { branchId: user.branchId } : {}),
       createdAt: user.createdAt
         ? new Date(user.createdAt).toISOString()

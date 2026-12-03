@@ -1,7 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { BranchScope } from '../../shared/branch-context';
 import { DatabaseService } from '../../shared/database.service';
-import { TenantScope } from '../../shared/tenant-context';
 
 export interface PayrollRecord {
   id: string;
@@ -25,7 +25,7 @@ export class PayrollService {
   async listPayroll(
     employeeId: string | undefined,
     month: string,
-    scope: TenantScope,
+    scope: BranchScope,
   ) {
     const monthStart = `${month}-01`;
     const tableName = await this.resolveTableName(
@@ -48,15 +48,14 @@ export class PayrollService {
           JOIN employees e ON e.id::text = p.employee_id::text
           LEFT JOIN employee_attendance a
             ON a.employee_id::text = p.employee_id::text
-          WHERE e.tenant_id = $1
-            AND e.branch_id = $2
-            AND ($3::text IS NULL OR p.employee_id::text = $3::text)
-            AND p.period_end >= $4::date
-            AND p.period_end < ($4::date + INTERVAL '1 month')
+          WHERE e.branch_id = $1
+            AND ($2::text IS NULL OR p.employee_id::text = $2::text)
+            AND p.period_end >= $3::date
+            AND p.period_end < ($3::date + INTERVAL '1 month')
           GROUP BY p.id, p.employee_id, p.base_salary, p.total_salary, p.status, p.created_at, p.updated_at
           ORDER BY p.created_at DESC
         `,
-        [scope.tenantId, scope.branchId, employeeId ?? null, monthStart],
+        [scope.branchId, employeeId ?? null, monthStart],
       );
 
       return result.rows.map((row) => this.mapPayroll(row));
@@ -77,13 +76,12 @@ export class PayrollService {
                p.updated_at AS "updatedAt"
         FROM payroll p
         JOIN employees e ON e.id::text = p.employee_id::text
-        WHERE e.tenant_id = $1
-          AND e.branch_id = $2
-          AND ($3::text IS NULL OR p.employee_id::text = $3::text)
-          AND p.month::text = $4::text
+        WHERE e.branch_id = $1
+          AND ($2::text IS NULL OR p.employee_id::text = $2::text)
+          AND p.month::text = $3::text
         ORDER BY p.created_at DESC
       `,
-      [scope.tenantId, scope.branchId, employeeId ?? null, month],
+      [scope.branchId, employeeId ?? null, month],
     );
 
     return result.rows.map((row) => this.mapPayroll(row));
@@ -98,7 +96,7 @@ export class PayrollService {
       bonus?: number;
       deduction?: number;
     } = {},
-    scope: TenantScope,
+    scope: BranchScope,
   ) {
     const employee = await this.getEmployee(employeeId, scope);
     const month =
@@ -143,14 +141,13 @@ export class PayrollService {
       await this.database.query(
         `
           INSERT INTO employee_payrolls (
-            id, tenant_id, branch_id, employee_id, period_start, period_end, base_salary,
+            id, branch_id, employee_id, period_start, period_end, base_salary,
             working_days, attendance_days, overtime_hours, allowance,
             deduction, total_salary, status, paid_at, created_at, updated_at
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, 0, 0, 0, $8, $9, $10, 'DRAFT', NULL, NOW(), NOW())
+          ) VALUES ($1, $2, $3, $4, $5, $6, 0, 0, 0, $7, $8, $9, 'DRAFT', NULL, NOW(), NOW())
         `,
         [
           id,
-          scope.tenantId,
           scope.branchId,
           employeeId,
           periodStart,
@@ -195,14 +192,13 @@ export class PayrollService {
     await this.database.query(
       `
         INSERT INTO payroll (
-          id, tenant_id, branch_id, employee_id, month, total_minutes, hourly_rate,
+          id, branch_id, employee_id, month, total_minutes, hourly_rate,
           base_salary, bonus, deduction, net_salary, status,
           created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'DRAFT', NOW(), NOW())
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'DRAFT', NOW(), NOW())
       `,
       [
         id,
-        scope.tenantId,
         scope.branchId,
         employeeId,
         month,
@@ -243,13 +239,13 @@ export class PayrollService {
     return primary;
   }
 
-  private async getEmployee(employeeId: string, scope: TenantScope) {
+  private async getEmployee(employeeId: string, scope: BranchScope) {
     const result = await this.database.query<{
       id: string;
       base_salary: number;
     }>(
-      'SELECT id, base_salary AS "base_salary" FROM employees WHERE id = $1 AND tenant_id = $2 AND branch_id = $3',
-      [employeeId, scope.tenantId, scope.branchId],
+      'SELECT id, base_salary AS "base_salary" FROM employees WHERE id = $1 AND branch_id = $2',
+      [employeeId, scope.branchId],
     );
 
     if (!result.rowCount) {

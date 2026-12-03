@@ -10,8 +10,8 @@ import {
 } from '@nestjs/common';
 import {
   type AuthenticatedRequest,
-  TenantContextService,
-} from '../../shared/tenant-context';
+  BranchContextService,
+} from '../../shared/branch-context';
 import { AuthGuard, Roles } from '../auth/auth.guard';
 import { CashbookService } from './cashbook.service';
 
@@ -20,7 +20,7 @@ import { CashbookService } from './cashbook.service';
 export class CashbookController {
   constructor(
     private readonly cashbook: CashbookService,
-    private readonly tenantContext: TenantContextService,
+    private readonly branchContext: BranchContextService,
   ) {}
 
   @Get()
@@ -35,7 +35,7 @@ export class CashbookController {
     if (type !== undefined && type !== 'INCOME' && type !== 'EXPENSE') {
       throw new BadRequestException('type phải là INCOME hoặc EXPENSE');
     }
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.cashbook.list(
       {
         type,
@@ -95,7 +95,7 @@ export class CashbookController {
       throw new BadRequestException('note phải là chuỗi');
     }
 
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.cashbook.create(
       {
         type,

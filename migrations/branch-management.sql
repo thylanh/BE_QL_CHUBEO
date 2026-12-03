@@ -1,10 +1,11 @@
--- Run after the tenant/branch initialization migration.
+-- Run to ensure branch management columns and unique indexes exist.
 ALTER TABLE branches
   ADD COLUMN IF NOT EXISTS code TEXT,
   ADD COLUMN IF NOT EXISTS address TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS phone TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS manager_name TEXT,
   ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'ACTIVE',
+  ADD COLUMN IF NOT EXISTS table_count INTEGER NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS is_headquarters BOOLEAN NOT NULL DEFAULT FALSE,
   ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
@@ -41,6 +42,8 @@ ALTER TABLE branches
   ALTER COLUMN phone SET NOT NULL,
   ALTER COLUMN status SET DEFAULT 'ACTIVE',
   ALTER COLUMN status SET NOT NULL,
+  ALTER COLUMN table_count SET DEFAULT 0,
+  ALTER COLUMN table_count SET NOT NULL,
   ALTER COLUMN is_headquarters SET DEFAULT FALSE,
   ALTER COLUMN is_headquarters SET NOT NULL,
   ALTER COLUMN created_at SET DEFAULT NOW(),
@@ -48,9 +51,9 @@ ALTER TABLE branches
   ALTER COLUMN updated_at SET DEFAULT NOW(),
   ALTER COLUMN updated_at SET NOT NULL;
 
-CREATE UNIQUE INDEX IF NOT EXISTS branches_tenant_code_unique
-  ON branches (tenant_id, LOWER(code));
+CREATE UNIQUE INDEX IF NOT EXISTS branches_code_unique
+  ON branches (LOWER(code));
 
-CREATE UNIQUE INDEX IF NOT EXISTS branches_one_headquarters_per_tenant
-  ON branches (tenant_id)
+CREATE UNIQUE INDEX IF NOT EXISTS branches_one_headquarters_unique
+  ON branches (is_headquarters)
   WHERE is_headquarters = TRUE;

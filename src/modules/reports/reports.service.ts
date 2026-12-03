@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { TenantScope } from '../../shared/tenant-context';
+import { BranchScope } from '../../shared/branch-context';
 import { OrdersStoreService } from '../orders/orders.service';
 
 @Injectable()
@@ -9,7 +9,7 @@ export class ReportsStoreService {
   revenue(
     from: string | undefined,
     to: string | undefined,
-    scope: TenantScope,
+    scope: BranchScope,
   ) {
     return this.ordersStore.revenue(from, to, scope);
   }
@@ -17,7 +17,7 @@ export class ReportsStoreService {
   bestSelling(
     from: string | undefined,
     to: string | undefined,
-    scope: TenantScope,
+    scope: BranchScope,
   ) {
     return this.ordersStore.bestSelling(from, to, scope);
   }

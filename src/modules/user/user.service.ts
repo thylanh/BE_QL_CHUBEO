@@ -4,6 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { BranchContextService } from '../../shared/branch-context';
 import { DatabaseService } from '../../shared/database.service';
 import {
   Role,
@@ -11,7 +12,6 @@ import {
   hashPassword as hashPasswordValue,
   verifyPasswordHash,
 } from '../../shared/store.service';
-import { TenantContextService } from '../../shared/tenant-context';
 
 export interface User {
   id: string;
@@ -20,7 +20,6 @@ export interface User {
   role: 'ADMIN' | 'MANAGER' | 'STAFF';
   status: 'ACTIVE' | 'INACTIVE';
   phone?: string;
-  tenantId?: string;
   branchId?: string;
   createdAt: string;
 }
@@ -29,34 +28,22 @@ export interface User {
 export class UserStoreService {
   constructor(private readonly database: DatabaseService) {}
 
-  private async resolveDefaultScope() {
-    const tenantResult = await this.database.query<{ id: string }>(
-      "SELECT id FROM tenants ORDER BY CASE WHEN code = 'default' THEN 0 ELSE 1 END, id ASC LIMIT 1",
-    );
-    const tenantId = tenantResult.rows[0]?.id;
-    if (!tenantId) return { tenantId: null, branchId: null };
-
+  private async resolveDefaultBranchId(): Promise<string | null> {
     const branchResult = await this.database.query<{ id: string }>(
       `SELECT id
        FROM branches
-       WHERE tenant_id = $1
        ORDER BY CASE WHEN status = 'ACTIVE' THEN 0 ELSE 1 END,
                 is_headquarters DESC,
                 CASE WHEN name = 'Default branch' THEN 0 ELSE 1 END,
                 created_at ASC
        LIMIT 1`,
-      [tenantId],
     );
-
-    return {
-      tenantId,
-      branchId: branchResult.rows[0]?.id ?? null,
-    };
+    return branchResult.rows[0]?.id ?? null;
   }
 
   async findUser(username: string) {
     const result = await this.database.query<StoredUser>(
-      'SELECT id, username, name, role, password_hash AS "passwordHash", active, email, phone, tenant_id AS "tenantId", branch_id AS "branchId", created_at AS "createdAt" FROM users WHERE username = $1',
+      'SELECT id, username, name, role, password_hash AS "passwordHash", active, email, phone, branch_id AS "branchId", created_at AS "createdAt" FROM users WHERE username = $1',
       [username],
     );
     return result.rows[0];
@@ -69,18 +56,12 @@ export class UserStoreService {
     role: Role;
     passwordHash: string;
     active: boolean;
-    tenantId?: string;
     branchId?: string;
   }) {
-    const scope =
-      user.tenantId && user.branchId
-        ? { tenantId: user.tenantId, branchId: user.branchId }
-        : await this.resolveDefaultScope();
-    const tenantId = user.tenantId ?? scope.tenantId;
-    const branchId = user.branchId ?? scope.branchId;
+    const branchId = user.branchId ?? (await this.resolveDefaultBranchId());
 
     await this.database.query(
-      'INSERT INTO users (id, username, name, role, password_hash, active, tenant_id, branch_id, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())',
+      'INSERT INTO users (id, username, name, role, password_hash, active, branch_id, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())',
       [
         user.id,
         user.username,
@@ -88,36 +69,33 @@ export class UserStoreService {
         user.role,
         user.passwordHash,
         user.active,
-        tenantId,
         branchId,
       ],
     );
-    return { ...user, tenantId, branchId };
+    return { ...user, branchId };
   }
 
-  async listUsers(tenantId: string, branchId?: string) {
+  async listUsers(branchId?: string) {
     const result = await this.database.query<StoredUser>(
-      `SELECT id, username, name, role, password_hash AS "passwordHash", active, email, phone, tenant_id AS "tenantId", branch_id AS "branchId", created_at AS "createdAt"
+      `SELECT id, username, name, role, password_hash AS "passwordHash", active, email, phone, branch_id AS "branchId", created_at AS "createdAt"
        FROM users
-       WHERE tenant_id = $1
-         AND ($2::text IS NULL OR branch_id::text = $2::text)
+       WHERE ($1::text IS NULL OR branch_id::text = $1::text)
        ORDER BY username ASC`,
-      [tenantId, branchId ?? null],
+      [branchId ?? null],
     );
     return result.rows;
   }
 
-  async getUserById(id: string, tenantId: string) {
+  async getUserById(id: string) {
     const result = await this.database.query<StoredUser>(
-      'SELECT id, username, name, role, password_hash AS "passwordHash", active, email, phone, tenant_id AS "tenantId", branch_id AS "branchId", created_at AS "createdAt" FROM users WHERE id = $1 AND tenant_id = $2',
-      [id, tenantId],
+      'SELECT id, username, name, role, password_hash AS "passwordHash", active, email, phone, branch_id AS "branchId", created_at AS "createdAt" FROM users WHERE id = $1',
+      [id],
     );
     return result.rows[0];
   }
 
   async updateUser(
     id: string,
-    tenantId: string,
     user: {
       username: string;
       name: string;
@@ -128,10 +106,9 @@ export class UserStoreService {
     },
   ) {
     const result = await this.database.query<StoredUser>(
-      'UPDATE users SET username = $3, name = $4, role = $5, active = $6, password_hash = $7, branch_id = COALESCE($8, branch_id) WHERE id = $1 AND tenant_id = $2 RETURNING id, username, name, role, password_hash AS "passwordHash", active, email, phone, tenant_id AS "tenantId", branch_id AS "branchId", created_at AS "createdAt"',
+      'UPDATE users SET username = $2, name = $3, role = $4, active = $5, password_hash = $6, branch_id = COALESCE($7, branch_id) WHERE id = $1 RETURNING id, username, name, role, password_hash AS "passwordHash", active, email, phone, branch_id AS "branchId", created_at AS "createdAt"',
       [
         id,
-        tenantId,
         user.username,
         user.name,
         user.role,
@@ -143,11 +120,8 @@ export class UserStoreService {
     return result.rows[0];
   }
 
-  async deleteUser(id: string, tenantId: string) {
-    await this.database.query(
-      'DELETE FROM users WHERE id = $1 AND tenant_id = $2',
-      [id, tenantId],
-    );
+  async deleteUser(id: string) {
+    await this.database.query('DELETE FROM users WHERE id = $1', [id]);
   }
 
   hashPassword(password: string) {
@@ -163,33 +137,30 @@ export class UserStoreService {
 export class UserService {
   constructor(
     private readonly store: UserStoreService,
-    private readonly tenantContext: TenantContextService,
+    private readonly branchContext: BranchContextService,
   ) {}
 
-  async listUsers(tenantId: string, branchId?: string) {
+  async listUsers(branchId?: string) {
     if (branchId !== undefined) {
       const normalized = branchId.trim();
       if (!normalized) {
         throw new BadRequestException('branchId không được để trống');
       }
-      await this.tenantContext.assertBranchInTenant(tenantId, normalized);
-      const users = await this.store.listUsers(tenantId, normalized);
+      await this.branchContext.assertBranchExists(normalized);
+      const users = await this.store.listUsers(normalized);
       return users.map((user) => this.publicUser(user));
     }
-    const users = await this.store.listUsers(tenantId);
+    const users = await this.store.listUsers();
     return users.map((user) => this.publicUser(user));
   }
 
-  async register(
-    input: {
-      username: string;
-      password: string;
-      name: string;
-      role?: 'ADMIN' | 'MANAGER' | 'STAFF';
-      branchId?: string;
-    },
-    tenantId: string,
-  ) {
+  async register(input: {
+    username: string;
+    password: string;
+    name: string;
+    role?: 'ADMIN' | 'MANAGER' | 'STAFF';
+    branchId?: string;
+  }) {
     const username = input.username.trim();
     const name = input.name.trim();
     const role = input.role ?? 'STAFF';
@@ -219,7 +190,6 @@ export class UserService {
       role,
       passwordHash,
       active: true,
-      tenantId,
       branchId: input.branchId,
     });
 
@@ -228,7 +198,6 @@ export class UserService {
       username,
       name,
       role,
-      tenantId: created.tenantId,
       branchId: created.branchId,
     };
   }
@@ -243,9 +212,8 @@ export class UserService {
       active?: boolean;
       branchId?: string;
     },
-    tenantId: string,
   ) {
-    const current = await this.store.getUserById(id, tenantId);
+    const current = await this.store.getUserById(id);
     if (!current) {
       throw new NotFoundException('Không tìm thấy tài khoản');
     }
@@ -283,14 +251,11 @@ export class UserService {
       if (!normalizedBranchId) {
         throw new BadRequestException('branchId không được để trống');
       }
-      await this.tenantContext.assertBranchInTenant(
-        tenantId,
-        normalizedBranchId,
-      );
+      await this.branchContext.assertBranchExists(normalizedBranchId);
       branchId = normalizedBranchId;
     }
 
-    const updated = await this.store.updateUser(id, tenantId, {
+    const updated = await this.store.updateUser(id, {
       username,
       name,
       role,
@@ -304,13 +269,13 @@ export class UserService {
     return this.publicUser(updated);
   }
 
-  async deleteUser(id: string, tenantId: string) {
-    const current = await this.store.getUserById(id, tenantId);
+  async deleteUser(id: string) {
+    const current = await this.store.getUserById(id);
     if (!current) {
       throw new NotFoundException('Không tìm thấy tài khoản');
     }
 
-    await this.store.deleteUser(id, tenantId);
+    await this.store.deleteUser(id);
     return { message: 'Đã xóa tài khoản', id };
   }
 
@@ -322,7 +287,6 @@ export class UserService {
       role: user.role,
       status: user.active ? 'ACTIVE' : 'INACTIVE',
       ...(user.phone ? { phone: user.phone } : {}),
-      ...(user.tenantId ? { tenantId: user.tenantId } : {}),
       ...(user.branchId ? { branchId: user.branchId } : {}),
       createdAt: user.createdAt
         ? new Date(user.createdAt).toISOString()

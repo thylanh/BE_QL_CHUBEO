@@ -1,8 +1,8 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { PoolClient } from 'pg';
+import { BranchScope } from '../../shared/branch-context';
 import { DatabaseService } from '../../shared/database.service';
-import { TenantScope } from '../../shared/tenant-context';
 
 export interface MenuIngredient {
   ingredient_id: string;
@@ -39,16 +39,16 @@ export interface MenuInput {
   active?: boolean;
   ingredients?: MenuIngredientInput[];
 }
-const menuQuery = `SELECT m.id, m.branch_id AS "branchId", m.name, m.price::float8, m.category, m.description, m.image, m.created_at, m.active, mi.ingredient_id, mi.amount::float8, COALESCE(i.quantity, 0)::float8 AS quantity FROM menu_items m LEFT JOIN menu_item_ingredients mi ON mi.menu_item_id = m.id LEFT JOIN inventory i ON i.id = mi.ingredient_id AND i.tenant_id = m.tenant_id AND i.branch_id = m.branch_id`;
+const menuQuery = `SELECT m.id, m.branch_id AS "branchId", m.name, m.price::float8, m.category, m.description, m.image, m.created_at, m.active, mi.ingredient_id, mi.amount::float8, COALESCE(i.quantity, 0)::float8 AS quantity FROM menu_items m LEFT JOIN menu_item_ingredients mi ON mi.menu_item_id = m.id LEFT JOIN inventory i ON i.id = mi.ingredient_id AND i.branch_id = m.branch_id`;
 
 @Injectable()
 export class MenuStoreService {
   constructor(private readonly database: DatabaseService) {}
 
-  async listMenuItems(scope: TenantScope, active?: boolean) {
+  async listMenuItems(scope: BranchScope, active?: boolean) {
     const result = await this.database.query<MenuRow>(
-      `${menuQuery} WHERE m.tenant_id = $1 AND m.branch_id = $2 ORDER BY m.name`,
-      [scope.tenantId, scope.branchId],
+      `${menuQuery} WHERE m.branch_id = $1 ORDER BY m.name`,
+      [scope.branchId],
     );
     const items = groupMenuItems(result.rows);
     if (active === undefined) return items;
@@ -56,23 +56,22 @@ export class MenuStoreService {
   }
 
   //Lấy danh sách thông tin món ăn theo ID
-  async getMenuItem(id: string, scope: TenantScope) {
+  async getMenuItem(id: string, scope: BranchScope) {
     const result = await this.database.query<MenuRow>(
-      `${menuQuery} WHERE m.id = $1 AND m.tenant_id = $2 AND m.branch_id = $3`,
-      [id, scope.tenantId, scope.branchId],
+      `${menuQuery} WHERE m.id = $1 AND m.branch_id = $2`,
+      [id, scope.branchId],
     );
     return groupMenuItems(result.rows)[0];
   }
 
   //Tạo món ăn mới
-  async createMenuItem(input: MenuInput, scope: TenantScope) {
+  async createMenuItem(input: MenuInput, scope: BranchScope) {
     const id = randomUUID();
     return this.database.transaction(async (client) => {
       await client.query(
-        'INSERT INTO menu_items (id, tenant_id, branch_id, name, price, category, description, image, active) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)',
+        'INSERT INTO menu_items (id, branch_id, name, price, category, description, image, active) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
         [
           id,
-          scope.tenantId,
           scope.branchId,
           input.name,
           input.price,
@@ -91,7 +90,7 @@ export class MenuStoreService {
   async updateMenuItem(
     id: string,
     input: Partial<MenuInput>,
-    scope: TenantScope,
+    scope: BranchScope,
   ) {
     return this.database.transaction(async (client) => {
       const fields: string[] = [];
@@ -109,16 +108,16 @@ export class MenuStoreService {
       if (input.image !== undefined) setField('image', input.image ?? null);
       if (input.active !== undefined) setField('active', input.active);
       if (fields.length) {
-        values.push(id, scope.tenantId, scope.branchId);
+        values.push(id, scope.branchId);
         const result = await client.query(
-          `UPDATE menu_items SET ${fields.join(', ')} WHERE id = $${values.length - 2} AND tenant_id = $${values.length - 1} AND branch_id = $${values.length}`,
+          `UPDATE menu_items SET ${fields.join(', ')} WHERE id = $${values.length - 1} AND branch_id = $${values.length}`,
           values,
         );
         if (!result.rowCount) return undefined;
       } else {
         const result = await client.query(
-          'SELECT id FROM menu_items WHERE id = $1 AND tenant_id = $2 AND branch_id = $3',
-          [id, scope.tenantId, scope.branchId],
+          'SELECT id FROM menu_items WHERE id = $1 AND branch_id = $2',
+          [id, scope.branchId],
         );
         if (!result.rowCount) return undefined;
       }
@@ -129,10 +128,10 @@ export class MenuStoreService {
   }
 
   //Xóa món ăn
-  async deleteMenuItem(id: string, scope: TenantScope) {
+  async deleteMenuItem(id: string, scope: BranchScope) {
     const result = await this.database.query(
-      'DELETE FROM menu_items WHERE id = $1 AND tenant_id = $2 AND branch_id = $3 RETURNING id',
-      [id, scope.tenantId, scope.branchId],
+      'DELETE FROM menu_items WHERE id = $1 AND branch_id = $2 RETURNING id',
+      [id, scope.branchId],
     );
     return result.rowCount ? true : false;
   }
@@ -141,11 +140,11 @@ export class MenuStoreService {
 async function getMenuItemWithClient(
   client: PoolClient,
   id: string,
-  scope: TenantScope,
+  scope: BranchScope,
 ) {
   const result = await client.query<MenuRow>(
-    `${menuQuery} WHERE m.id = $1 AND m.tenant_id = $2 AND m.branch_id = $3`,
-    [id, scope.tenantId, scope.branchId],
+    `${menuQuery} WHERE m.id = $1 AND m.branch_id = $2`,
+    [id, scope.branchId],
   );
   return groupMenuItems(result.rows)[0];
 }
@@ -154,7 +153,7 @@ async function replaceIngredients(
   client: PoolClient,
   menuItemId: string,
   ingredients: MenuIngredientInput[],
-  scope: TenantScope,
+  scope: BranchScope,
 ) {
   await client.query(
     'DELETE FROM menu_item_ingredients WHERE menu_item_id = $1',
@@ -166,8 +165,8 @@ async function replaceIngredients(
     ...new Set(ingredients.map((item) => item.ingredient_id)),
   ];
   const inventoryResult = await client.query<{ id: string }>(
-    'SELECT id FROM inventory WHERE id = ANY($1) AND tenant_id = $2 AND branch_id = $3',
-    [ingredientIds, scope.tenantId, scope.branchId],
+    'SELECT id FROM inventory WHERE id = ANY($1) AND branch_id = $2',
+    [ingredientIds, scope.branchId],
   );
   const existingIds = new Set(inventoryResult.rows.map((row) => row.id));
   const missingIds = ingredientIds.filter((id) => !existingIds.has(id));

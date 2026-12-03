@@ -13,8 +13,8 @@ import {
 } from '@nestjs/common';
 import {
   type AuthenticatedRequest,
-  TenantContextService,
-} from '../../shared/tenant-context';
+  BranchContextService,
+} from '../../shared/branch-context';
 import { AuthGuard, Roles } from '../auth/auth.guard';
 import {
   CreateOrderInput,
@@ -28,7 +28,7 @@ import {
 export class OrdersController {
   constructor(
     private readonly store: OrdersStoreService,
-    private readonly tenantContext: TenantContextService,
+    private readonly branchContext: BranchContextService,
   ) {}
 
   @Get()
@@ -37,7 +37,7 @@ export class OrdersController {
     @Query('period') period?: string,
     @Query('branchId') branchId?: string,
   ) {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.store.listOrders(validateOrderPeriod(period), scope);
   }
 
@@ -47,7 +47,7 @@ export class OrdersController {
     @Req() request: AuthenticatedRequest,
     @Query('branchId') branchId?: string,
   ) {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.store.getOrderReceipt(id, scope);
   }
 
@@ -58,7 +58,7 @@ export class OrdersController {
     @Req() request: AuthenticatedRequest,
     @Query('branchId') branchId?: string,
   ) {
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     return this.store.createOrder(
       validateCreateOrderInput(body),
       request.user.id,
@@ -87,7 +87,7 @@ export class OrdersController {
       ].includes(status)
     )
       throw new BadRequestException('Trạng thái đơn hàng không hợp lệ');
-    const scope = await this.tenantContext.resolveScope(request, branchId);
+    const scope = await this.branchContext.resolveScope(request, branchId);
     const current = await this.store.getOrder(id, scope);
     if (!current) throw new BadRequestException('Không tìm thấy đơn hàng');
     if (current.status === 'CANCELLED' || current.status === 'COMPLETED')

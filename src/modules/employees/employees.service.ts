@@ -4,8 +4,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { BranchScope } from '../../shared/branch-context';
 import { DatabaseService } from '../../shared/database.service';
-import { TenantScope } from '../../shared/tenant-context';
 
 export type EmployeeStatus = 'ACTIVE' | 'INACTIVE' | 'RESIGNED';
 export type AttendanceStatus =
@@ -91,7 +91,7 @@ export interface EmployeePayroll {
 export class EmployeesService {
   constructor(private readonly database: DatabaseService) {}
 
-  async listEmployees(scope: TenantScope) {
+  async listEmployees(scope: BranchScope) {
     const result = await this.database.query<Employee & { user_name?: string }>(
       `
       SELECT e.id, e.branch_id AS "branchId", e.user_id AS "userId", e.code, e.full_name AS "fullName",
@@ -102,16 +102,16 @@ export class EmployeesService {
              u.role AS "user.role", u.active AS "user.active"
       FROM employees e
       LEFT JOIN users u ON u.id = e.user_id
-      WHERE e.tenant_id = $1 AND e.branch_id = $2
+      WHERE e.branch_id = $1
       ORDER BY e.full_name ASC
     `,
-      [scope.tenantId, scope.branchId],
+      [scope.branchId],
     );
 
     return result.rows.map((row) => this.mapEmployee(row));
   }
 
-  async getEmployee(id: string, scope: TenantScope) {
+  async getEmployee(id: string, scope: BranchScope) {
     const result = await this.database.query<Employee & { user_name?: string }>(
       `
       SELECT e.id, e.branch_id AS "branchId", e.user_id AS "userId", e.code, e.full_name AS "fullName",
@@ -122,9 +122,9 @@ export class EmployeesService {
              u.role AS "user.role", u.active AS "user.active"
       FROM employees e
       LEFT JOIN users u ON u.id = e.user_id
-      WHERE e.id = $1 AND e.tenant_id = $2 AND e.branch_id = $3
+      WHERE e.id = $1 AND e.branch_id = $2
     `,
-      [id, scope.tenantId, scope.branchId],
+      [id, scope.branchId],
     );
 
     const employee = result.rows[0];
@@ -132,7 +132,7 @@ export class EmployeesService {
     return this.mapEmployee(employee);
   }
 
-  async createEmployee(input: CreateEmployeeInput, scope: TenantScope) {
+  async createEmployee(input: CreateEmployeeInput, scope: BranchScope) {
     const fullName = input.fullName?.trim();
     if (!fullName) {
       throw new BadRequestException('Tên nhân viên là bắt buộc');
@@ -149,8 +149,8 @@ export class EmployeesService {
     const userId = input.userId ?? null;
     if (userId) {
       const userExists = await this.database.query(
-        'SELECT id FROM users WHERE id = $1 AND tenant_id = $2',
-        [userId, scope.tenantId],
+        'SELECT id FROM users WHERE id = $1',
+        [userId],
       );
       if (!userExists.rowCount) {
         throw new BadRequestException('Tài khoản đăng nhập không tồn tại');
@@ -162,12 +162,11 @@ export class EmployeesService {
 
     await this.database.query(
       `INSERT INTO employees (
-        id, tenant_id, branch_id, user_id, code, full_name, email, phone, department, position,
+        id, branch_id, user_id, code, full_name, email, phone, department, position,
         hire_date, status, base_salary, note, created_at, updated_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW(), NOW())`,
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW())`,
       [
         id,
-        scope.tenantId,
         scope.branchId,
         userId,
         code,
@@ -189,7 +188,7 @@ export class EmployeesService {
   async updateEmployee(
     id: string,
     input: UpdateEmployeeInput,
-    scope: TenantScope,
+    scope: BranchScope,
   ) {
     const current = await this.getEmployee(id, scope);
     if (!current) throw new NotFoundException('Không tìm thấy nhân viên');
@@ -205,8 +204,8 @@ export class EmployeesService {
     const userId = input.userId ?? current.userId ?? null;
     if (userId) {
       const userExists = await this.database.query(
-        'SELECT id FROM users WHERE id = $1 AND tenant_id = $2',
-        [userId, scope.tenantId],
+        'SELECT id FROM users WHERE id = $1',
+        [userId],
       );
       if (!userExists.rowCount) {
         throw new BadRequestException('Tài khoản đăng nhập không tồn tại');
@@ -230,7 +229,7 @@ export class EmployeesService {
         base_salary = $11,
         note = $12,
         updated_at = NOW()
-      WHERE id = $1 AND tenant_id = $13 AND branch_id = $14`,
+      WHERE id = $1 AND branch_id = $13`,
       [
         id,
         userId,
@@ -244,7 +243,6 @@ export class EmployeesService {
         status,
         baseSalary,
         input.note?.trim() ?? current.note ?? null,
-        scope.tenantId,
         scope.branchId,
       ],
     );
@@ -252,13 +250,13 @@ export class EmployeesService {
     return this.getEmployee(id, scope);
   }
 
-  async deleteEmployee(id: string, scope: TenantScope) {
+  async deleteEmployee(id: string, scope: BranchScope) {
     const current = await this.getEmployee(id, scope);
     if (!current) throw new NotFoundException('Không tìm thấy nhân viên');
 
     await this.database.query(
-      'DELETE FROM employees WHERE id = $1 AND tenant_id = $2 AND branch_id = $3',
-      [id, scope.tenantId, scope.branchId],
+      'DELETE FROM employees WHERE id = $1 AND branch_id = $2',
+      [id, scope.branchId],
     );
     return { message: 'Đã xóa hồ sơ nhân viên', id };
   }
@@ -267,7 +265,7 @@ export class EmployeesService {
     employeeId: string | undefined,
     from: string | undefined,
     to: string | undefined,
-    scope: TenantScope,
+    scope: BranchScope,
   ) {
     const result = await this.database.query<
       EmployeeAttendance & { employee_name?: string }
@@ -279,20 +277,13 @@ export class EmployeesService {
              a.status, a.note, a.created_at AS "createdAt", a.updated_at AS "updatedAt"
       FROM employee_attendance a
       JOIN employees e ON e.id = a.employee_id
-      WHERE e.tenant_id = $1
-        AND e.branch_id = $2
-        AND ($3::uuid IS NULL OR a.employee_id = $3::uuid)
-        AND ($4::date IS NULL OR a.work_date >= $4::date)
-        AND ($5::date IS NULL OR a.work_date <= $5::date)
+      WHERE e.branch_id = $1
+        AND ($2::uuid IS NULL OR a.employee_id = $2::uuid)
+        AND ($3::date IS NULL OR a.work_date >= $3::date)
+        AND ($4::date IS NULL OR a.work_date <= $4::date)
       ORDER BY a.work_date DESC, a.created_at DESC
     `,
-      [
-        scope.tenantId,
-        scope.branchId,
-        employeeId ?? null,
-        from ?? null,
-        to ?? null,
-      ],
+      [scope.branchId, employeeId ?? null, from ?? null, to ?? null],
     );
 
     return result.rows.map((row) => ({
@@ -319,7 +310,7 @@ export class EmployeesService {
       status?: AttendanceStatus;
       note?: string;
     },
-    scope: TenantScope,
+    scope: BranchScope,
   ) {
     const employee = await this.getEmployee(input.employeeId, scope);
     if (!employee) throw new NotFoundException('Không tìm thấy nhân viên');
@@ -377,11 +368,10 @@ export class EmployeesService {
     const id = randomUUID();
     await this.database.query(
       `INSERT INTO employee_attendance (
-        id, tenant_id, branch_id, employee_id, work_date, check_in, check_out, hours_worked, status, note, created_at, updated_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW())`,
+        id, branch_id, employee_id, work_date, check_in, check_out, hours_worked, status, note, created_at, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), NOW())`,
       [
         id,
-        scope.tenantId,
         scope.branchId,
         input.employeeId,
         workDate,
@@ -406,7 +396,7 @@ export class EmployeesService {
     employeeId: string | undefined,
     from: string | undefined,
     to: string | undefined,
-    scope: TenantScope,
+    scope: BranchScope,
   ) {
     const result = await this.database.query<
       EmployeePayroll & { employee_name?: string }
@@ -420,20 +410,13 @@ export class EmployeesService {
              p.status, p.paid_at AS "paidAt", p.created_at AS "createdAt", p.updated_at AS "updatedAt"
       FROM employee_payrolls p
       JOIN employees e ON e.id = p.employee_id
-      WHERE e.tenant_id = $1
-        AND e.branch_id = $2
-        AND ($3::uuid IS NULL OR p.employee_id = $3::uuid)
-        AND ($4::date IS NULL OR p.period_start >= $4::date)
-        AND ($5::date IS NULL OR p.period_end <= $5::date)
+      WHERE e.branch_id = $1
+        AND ($2::uuid IS NULL OR p.employee_id = $2::uuid)
+        AND ($3::date IS NULL OR p.period_start >= $3::date)
+        AND ($4::date IS NULL OR p.period_end <= $4::date)
       ORDER BY p.period_end DESC, p.created_at DESC
     `,
-      [
-        scope.tenantId,
-        scope.branchId,
-        employeeId ?? null,
-        from ?? null,
-        to ?? null,
-      ],
+      [scope.branchId, employeeId ?? null, from ?? null, to ?? null],
     );
 
     return result.rows.map((row) => ({
@@ -466,7 +449,7 @@ export class EmployeesService {
       overtimeHours?: number;
       paid?: boolean;
     },
-    scope: TenantScope,
+    scope: BranchScope,
   ) {
     const employee = await this.getEmployee(employeeId, scope);
     if (!employee) throw new NotFoundException('Không tìm thấy nhân viên');
@@ -511,13 +494,12 @@ export class EmployeesService {
 
     await this.database.query(
       `INSERT INTO employee_payrolls (
-        id, tenant_id, branch_id, employee_id, period_start, period_end, base_salary, working_days,
+        id, branch_id, employee_id, period_start, period_end, base_salary, working_days,
         attendance_days, overtime_hours, allowance, deduction, total_salary,
         status, paid_at, created_at, updated_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW(), NOW())`,
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW(), NOW())`,
       [
         id,
-        scope.tenantId,
         scope.branchId,
         employeeId,
         periodStart,
