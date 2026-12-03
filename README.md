@@ -135,7 +135,11 @@ Tất cả các module nghiệp vụ (`orders`, `reports`, `menu`, `inventory`, 
 ### Reports
 
 - `GET /api/reports/revenue?from=YYYY-MM-DD&to=YYYY-MM-DD` (ADMIN, MANAGER)
-- `GET /api/reports/best-selling?from=YYYY-MM-DD&to=YYYY-MM-DD` (ADMIN, MANAGER; tối đa 5 món, chỉ tính đơn `COMPLETED`)
+- `GET /api/reports/best-selling?from=YYYY-MM-DD&to=YYYY-MM-DD&limit=5` (ADMIN, MANAGER; mặc định tối đa 5 món, chỉ tính đơn `COMPLETED`, kèm `category`, `image`, `price`, `percentage`)
+- `GET /api/reports/top-dishes?from=YYYY-MM-DD&to=YYYY-MM-DD&limit=5` (ADMIN, MANAGER; thống kê **Món Ăn Bán Chạy Nhất** kèm thông tin chi nhánh đang xem)
+- `GET /api/reports/overview?period=month|quarter|year&year=YYYY&month=YYYY-MM&quarter=1..4&from=YYYY-MM-DD&to=YYYY-MM-DD` (ADMIN, MANAGER; thống kê tổng quan **Doanh thu** và **Chi phí** theo tháng/quý/năm hoặc khoảng ngày)
+- `GET /api/reports/monthly-sales?year=YYYY` (ADMIN, MANAGER; **Doanh số hàng tháng** đủ 12 tháng `Thg 1`..`Thg 12`)
+- `GET /api/reports/dashboard?period=year&year=YYYY&from=&to=` (ADMIN, MANAGER; tổng hợp cả 3 widget thống kê cho giao diện dashboard)
 
 ### Sổ thu chi
 

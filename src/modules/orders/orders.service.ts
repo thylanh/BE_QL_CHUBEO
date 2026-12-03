@@ -419,29 +419,55 @@ export class OrdersStoreService {
     from: string | undefined,
     to: string | undefined,
     scope: BranchScope,
+    limit = 5,
   ) {
     const result = await this.database.query<{
       menuItemId: string;
       name: string;
+      category: string | null;
+      image: string | null;
+      price: number | null;
       quantitySold: number;
       revenue: number;
     }>(
-      `SELECT oi.menu_item_id AS "menuItemId", MAX(oi.name) AS name,
+      `SELECT oi.menu_item_id AS "menuItemId",
+              MAX(oi.name) AS name,
+              MAX(m.category) AS category,
+              MAX(m.image) AS image,
+              MAX(m.price)::float8 AS price,
               SUM(oi.quantity)::int AS "quantitySold",
               SUM(oi.total)::float8 AS revenue
        FROM orders o
        JOIN order_items oi ON oi.order_id = o.id
+       LEFT JOIN menu_items m ON m.id::text = oi.menu_item_id::text AND m.branch_id = o.branch_id
        WHERE o.branch_id = $1
          AND o.status = 'COMPLETED'
          AND oi.menu_item_id IS NOT NULL
-         AND ($2::date IS NULL OR o.created_at >= $2::date)
-         AND ($3::date IS NULL OR o.created_at < ($3::date + INTERVAL '1 day'))
+         AND ($2::date IS NULL OR (o.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= $2::date)
+         AND ($3::date IS NULL OR (o.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= $3::date)
        GROUP BY oi.menu_item_id
        ORDER BY SUM(oi.quantity) DESC, SUM(oi.total) DESC, MAX(oi.name) ASC
-       LIMIT 5`,
-      [scope.branchId, from ?? null, to ?? null],
+       LIMIT $4`,
+      [scope.branchId, from ?? null, to ?? null, limit],
     );
-    return result.rows;
+    const totalSold = result.rows.reduce(
+      (sum, row) => sum + Number(row.quantitySold ?? 0),
+      0,
+    );
+    return result.rows.map((row) => ({
+      menuItemId: row.menuItemId,
+      name: row.name,
+      category: row.category ?? null,
+      image: row.image ?? null,
+      price: row.price === null ? null : Number(row.price),
+      quantitySold: Number(row.quantitySold ?? 0),
+      revenue: Number(row.revenue ?? 0),
+      percentage:
+        totalSold > 0
+          ? Math.round((Number(row.quantitySold ?? 0) / totalSold) * 10000) /
+            100
+          : 0,
+    }));
   }
 }
 
