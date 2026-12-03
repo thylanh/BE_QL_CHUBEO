@@ -135,8 +135,8 @@ Tất cả các module nghiệp vụ (`orders`, `reports`, `menu`, `inventory`, 
 
 ### Sổ thu chi
 
-- `GET /api/cashbook?type=INCOME|EXPENSE&from=YYYY-MM-DD&to=YYYY-MM-DD` (ADMIN, MANAGER)
-- `POST /api/cashbook` (ADMIN, MANAGER)
+- `GET /api/cashbook?type=INCOME|EXPENSE&from=YYYY-MM-DD&to=YYYY-MM-DD` (ADMIN, MANAGER, STAFF)
+- `POST /api/cashbook` (ADMIN, MANAGER, STAFF)
 
 ### Calendar
 

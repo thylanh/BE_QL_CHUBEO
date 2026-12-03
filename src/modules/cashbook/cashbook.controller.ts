@@ -24,7 +24,7 @@ export class CashbookController {
   ) {}
 
   @Get()
-  @Roles('ADMIN', 'MANAGER')
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
   async list(
     @Req() request: AuthenticatedRequest,
     @Query('type') type?: string,
@@ -47,7 +47,7 @@ export class CashbookController {
   }
 
   @Post()
-  @Roles('ADMIN', 'MANAGER')
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
   async create(
     @Body() body: Record<string, unknown> = {},
     @Req() request: AuthenticatedRequest,
