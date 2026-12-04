@@ -140,6 +140,12 @@ Tất cả các module nghiệp vụ (`orders`, `reports`, `menu`, `inventory`, 
 - `GET /api/reports/overview?period=month|quarter|year&year=YYYY&month=YYYY-MM&quarter=1..4&from=YYYY-MM-DD&to=YYYY-MM-DD` (ADMIN, MANAGER; thống kê tổng quan **Doanh thu** và **Chi phí** theo tháng/quý/năm hoặc khoảng ngày)
 - `GET /api/reports/monthly-sales?year=YYYY` (ADMIN, MANAGER; **Doanh số hàng tháng** đủ 12 tháng `Thg 1`..`Thg 12`)
 - `GET /api/reports/dashboard?period=year&year=YYYY&from=&to=` (ADMIN, MANAGER; tổng hợp cả 3 widget thống kê cho giao diện dashboard)
+- `GET /api/reports/financial-summary?month=YYYY-MM&from=YYYY-MM-DD&to=YYYY-MM-DD` (ADMIN, MANAGER; bảng tổng hợp chỉ tiêu: Doanh thu, Giá vốn, Lãi gộp, Lương nhân viên, Tổng chi phí sổ thu chi, các chỉ tiêu thêm mới, Lợi nhuận, Tồn kho kèm Thực tế, Mục tiêu, % Hoàn thành, Chênh lệch)
+- `GET /api/reports/indicators?month=YYYY-MM` (ADMIN, MANAGER; danh sách chỉ tiêu thêm mới & mục tiêu hệ thống theo tháng)
+- `POST /api/reports/indicators` (ADMIN, MANAGER; thêm chỉ tiêu mới như Mặt bằng, Điện nước...; body: `{"name":"Mặt bằng","kind":"EXPENSE","month":"2026-12","actual":5000000,"target":5000000}`)
+- `PATCH /api/reports/indicators/:id` (ADMIN, MANAGER; cập nhật chỉ tiêu)
+- `DELETE /api/reports/indicators/:id` (ADMIN, MANAGER; xóa chỉ tiêu)
+- `PUT /api/reports/targets` hoặc `PATCH /api/reports/targets` (ADMIN, MANAGER; lưu mục tiêu cho các chỉ tiêu hệ thống `REVENUE`, `COGS`, `GROSS_PROFIT`, `PAYROLL`, `CASHBOOK_EXPENSE`, `NET_PROFIT`)
 
 ### Sổ thu chi
 
