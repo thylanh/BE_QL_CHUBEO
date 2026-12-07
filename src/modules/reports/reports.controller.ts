@@ -200,6 +200,16 @@ export class ReportsController {
     return this.store.deleteIndicator(id, scope);
   }
 
+  @Get('targets')
+  async getTargets(
+    @Req() request: AuthenticatedRequest,
+    @Query('month') month?: string,
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = await this.branchContext.resolveScope(request, branchId);
+    return this.store.getTargets(month, scope);
+  }
+
   @Put('targets')
   async putTargets(
     @Req() request: AuthenticatedRequest,

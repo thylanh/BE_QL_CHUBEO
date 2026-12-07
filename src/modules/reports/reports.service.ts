@@ -19,7 +19,9 @@ export type SystemMetricKey =
   | 'GROSS_PROFIT'
   | 'PAYROLL'
   | 'CASHBOOK_EXPENSE'
-  | 'NET_PROFIT';
+  | 'NET_PROFIT'
+  | 'DAILY_MEAL_TARGET'
+  | 'DAILY_REVENUE_TARGET';
 
 const SYSTEM_METRIC_KEYS: readonly SystemMetricKey[] = [
   'REVENUE',
@@ -28,6 +30,8 @@ const SYSTEM_METRIC_KEYS: readonly SystemMetricKey[] = [
   'PAYROLL',
   'CASHBOOK_EXPENSE',
   'NET_PROFIT',
+  'DAILY_MEAL_TARGET',
+  'DAILY_REVENUE_TARGET',
 ];
 
 export interface ReportBranchInfo {
@@ -425,21 +429,95 @@ export class ReportsStoreService implements OnModuleInit {
     },
     scope: BranchScope,
   ) {
-    const [overview, bestSelling, monthlySales] = await Promise.all([
-      this.overview(input, scope),
-      this.topDishes(
-        { from: input.from, to: input.to, limit: input.limit },
-        scope,
-      ),
-      this.monthlySales(input.year, scope),
-    ]);
+    await this.ensureReportTables();
+    const now = currentVietnamDate();
+    const targetMonth = input.month
+      ? resolveYearMonth(input.month, input.year ?? now.year, now.month)
+      : { targetYear: now.year, targetMonth: now.month };
+    const monthKey = `${targetMonth.targetYear}-${String(targetMonth.targetMonth).padStart(2, '0')}`;
+
+    const [overview, bestSelling, monthlySales, targetsMap, todayMetrics] =
+      await Promise.all([
+        this.overview(input, scope),
+        this.topDishes(
+          { from: input.from, to: input.to, limit: input.limit },
+          scope,
+        ),
+        this.monthlySales(input.year, scope),
+        this.getSystemTargets(scope.branchId, monthKey),
+        this.getTodayDailyMetrics(scope.branchId, now.isoDate),
+      ]);
+
+    const targets = Object.fromEntries(targetsMap);
+    const dailyMealTarget = targetsMap.get('DAILY_MEAL_TARGET') ?? null;
+    const dailyRevenueTarget = targetsMap.get('DAILY_REVENUE_TARGET') ?? null;
 
     return {
       branchId: scope.branchId,
       branch: overview.branch,
+      month: monthKey,
+      targets,
+      dailyTargets: {
+        date: now.isoDate,
+        dailyMealTarget,
+        dailyRevenueTarget,
+        todayMealCount: todayMetrics.mealCount,
+        todayRevenue: todayMetrics.revenue,
+        todayOrderCount: todayMetrics.orderCount,
+        mealCompletionPercent:
+          dailyMealTarget && dailyMealTarget > 0
+            ? roundMoney((todayMetrics.mealCount / dailyMealTarget) * 100)
+            : null,
+        revenueCompletionPercent:
+          dailyRevenueTarget && dailyRevenueTarget > 0
+            ? roundMoney((todayMetrics.revenue / dailyRevenueTarget) * 100)
+            : null,
+      },
       overview,
       bestSelling,
       monthlySales,
+    };
+  }
+
+  async getTargets(month: string | undefined, scope: BranchScope) {
+    await this.ensureReportTables();
+    const targetMonth = normalizeMonth(month ?? currentVietnamDate().monthKey);
+    const saved = await this.getSystemTargets(scope.branchId, targetMonth);
+    return {
+      branchId: scope.branchId,
+      month: targetMonth,
+      targets: Object.fromEntries(saved),
+    };
+  }
+
+  private async getTodayDailyMetrics(branchId: string, todayIso: string) {
+    const [mealResult, revResult] = await Promise.all([
+      this.database.query<{ mealCount: number | string }>(
+        `SELECT COALESCE(SUM(oi.quantity), 0)::int AS "mealCount"
+         FROM orders o
+         JOIN order_items oi ON oi.order_id = o.id
+         WHERE o.branch_id = $1
+           AND o.status = 'COMPLETED'
+           AND (o.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = $2::date`,
+        [branchId, todayIso],
+      ),
+      this.database.query<{
+        orderCount: number | string;
+        revenue: number | string;
+      }>(
+        `SELECT COUNT(*)::int AS "orderCount",
+                COALESCE(SUM(total), 0)::float8 AS revenue
+         FROM orders
+         WHERE branch_id = $1
+           AND status = 'COMPLETED'
+           AND (created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = $2::date`,
+        [branchId, todayIso],
+      ),
+    ]);
+    return {
+      orderCount: Number(revResult.rows[0]?.orderCount ?? 0),
+      revenue: roundMoney(Number(revResult.rows[0]?.revenue ?? 0)),
+      mealCount: Number(mealResult.rows[0]?.mealCount ?? 0),
     };
   }
 

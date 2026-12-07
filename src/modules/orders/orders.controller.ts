@@ -1,6 +1,5 @@
 import {
   BadRequestException,
-  ConflictException,
   Controller,
   Get,
   Param,
@@ -88,11 +87,9 @@ export class OrdersController {
     )
       throw new BadRequestException('Trạng thái đơn hàng không hợp lệ');
     const scope = await this.branchContext.resolveScope(request, branchId);
-    const current = await this.store.getOrder(id, scope);
-    if (!current) throw new BadRequestException('Không tìm thấy đơn hàng');
-    if (current.status === 'CANCELLED' || current.status === 'COMPLETED')
-      throw new ConflictException('Không thể thay đổi đơn đã kết thúc');
-    return this.store.updateOrderStatus(id, status, scope);
+    const updated = await this.store.updateOrderStatus(id, status, scope);
+    if (!updated) throw new BadRequestException('Không tìm thấy đơn hàng');
+    return updated;
   }
 }
 
@@ -126,9 +123,9 @@ function validateCreateOrderInput(
       throw new BadRequestException(
         'Mỗi món phải có menuItemId và quantity là số nguyên dương',
       );
-    if (!Array.isArray(line.ingredients))
-      throw new BadRequestException('Mỗi món phải có danh sách ingredients');
-    const ingredients = line.ingredients.map((ingredient) => {
+    if (line.ingredients !== undefined && !Array.isArray(line.ingredients))
+      throw new BadRequestException('ingredients phải là một mảng');
+    const ingredients = (line.ingredients ?? []).map((ingredient) => {
       const ingredientId =
         typeof ingredient?.ingredientId === 'string'
           ? ingredient.ingredientId.trim()
@@ -138,13 +135,12 @@ function validateCreateOrderInput(
       const amount = ingredient?.amount;
       if (
         !ingredientId ||
-        !name ||
         typeof amount !== 'number' ||
         !Number.isFinite(amount) ||
         amount <= 0
       )
         throw new BadRequestException(
-          'Mỗi nguyên liệu phải có ingredientId, name và amount là số dương',
+          'Mỗi nguyên liệu phải có ingredientId và amount là số dương',
         );
       return { ingredientId, name, amount };
     });

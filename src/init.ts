@@ -1,23 +1,24 @@
-// import { INestApplication } from '@nestjs/common';
-// const initApp = (app: INestApplication) => {
-//   const { APP_PREFIX = '/api' } = process.env;
-//   app.setGlobalPrefix(APP_PREFIX);
-//   app.enableCors({
-//     origin: 'http://localhost:3000',
-//     credentials: true,
-//   });
-//   app.enableShutdownHooks();
-//   return app;
-// };
-// export { initApp };
-
 import { INestApplication } from '@nestjs/common';
+
+const DEFAULT_ORIGINS = [
+  'http://localhost:3000',
+  'https://fe-ql-chubeo.vercel.app',
+];
+
 const initApp = (app: INestApplication) => {
-  const { APP_PREFIX = '/api' } = process.env;
+  const { APP_PREFIX = '/api', CORS_ORIGINS } = process.env;
+  const extraOrigins = (CORS_ORIGINS ?? '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const origins = [...new Set([...DEFAULT_ORIGINS, ...extraOrigins])];
+
   app.setGlobalPrefix(APP_PREFIX);
   app.enableCors({
-    origin: ['http://localhost:3000', 'https://fe-ql-chubeo.vercel.app'],
+    origin: origins,
     credentials: true,
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'x-branch-id'],
   });
   app.enableShutdownHooks();
   return app;

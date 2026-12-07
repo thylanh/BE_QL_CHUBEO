@@ -4,6 +4,7 @@ services:
     runtime: node
     buildCommand: npm ci && npm run build
     startCommand: npm run start:prod
+    healthCheckPath: /api/health
     envVars:
       - key: DATABASE_URL
         sync: false

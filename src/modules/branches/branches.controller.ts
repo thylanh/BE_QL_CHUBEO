@@ -5,7 +5,6 @@ import {
   Delete,
   ForbiddenException,
   Get,
-  Headers,
   Param,
   Patch,
   Post,
@@ -13,6 +12,7 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
+import { extractSessionToken } from '../../shared/auth-cookie';
 import type { AuthenticatedRequest } from '../../shared/branch-context';
 import { AuthGuard, Roles } from '../auth/auth.guard';
 import { AuthService } from '../auth/auth.service';
@@ -33,8 +33,12 @@ export class BranchesController {
 
   @Get()
   @Roles('ADMIN', 'MANAGER')
-  list() {
-    return this.branches.list();
+  async list(@Req() request: AuthenticatedRequest) {
+    const items = await this.branches.list();
+    if (request.user.role !== 'ADMIN') {
+      return items.filter((branch) => branch.id === request.user.branchId);
+    }
+    return items;
   }
 
   @Get('summary')
@@ -61,7 +65,12 @@ export class BranchesController {
 
   @Get(':id')
   @Roles('ADMIN', 'MANAGER')
-  get(@Param('id') id: string) {
+  get(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
+    if (request.user.role !== 'ADMIN' && request.user.branchId !== id) {
+      throw new ForbiddenException(
+        'Bạn không có quyền xem thông tin chi nhánh khác',
+      );
+    }
     return this.branches.get(id);
   }
 
@@ -73,12 +82,8 @@ export class BranchesController {
 
   @Post(':id/switch')
   @Roles('ADMIN')
-  switchBranch(
-    @Param('id') id: string,
-    @Req() request: AuthenticatedRequest,
-    @Headers('authorization') authorization?: string,
-  ) {
-    const token = authorization?.replace(/^Bearer\s+/i, '') ?? '';
+  switchBranch(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
+    const token = extractSessionToken(request) ?? '';
     return this.authService.switchBranch(token, request.user, id);
   }
 

@@ -8,8 +8,17 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
-import { AuthGuard } from '../auth/auth.guard';
+import { AuthGuard, Roles } from '../auth/auth.guard';
 import { CloudinaryService } from './cloudinary.service';
+
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
+const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
 
 @Controller('uploads')
 @UseGuards(AuthGuard)
@@ -17,13 +26,19 @@ export class UploadsController {
   constructor(private readonly cloudinary: CloudinaryService) {}
 
   @Post('image')
+  @Roles('ADMIN', 'MANAGER')
   @UseInterceptors(
     FileInterceptor('file', {
       storage: memoryStorage(),
-      limits: { fileSize: 10 * 1024 * 1024 },
+      limits: { fileSize: MAX_IMAGE_SIZE_BYTES },
       fileFilter: (_request, file, callback) => {
-        if (!file.mimetype.startsWith('image/')) {
-          callback(new BadRequestException('Chỉ chấp nhận file ảnh'), false);
+        if (!ALLOWED_IMAGE_MIME_TYPES.has(file.mimetype.toLowerCase())) {
+          callback(
+            new BadRequestException(
+              'Chỉ chấp nhận file ảnh định dạng JPEG, PNG, WEBP hoặc GIF',
+            ),
+            false,
+          );
           return;
         }
         callback(null, true);

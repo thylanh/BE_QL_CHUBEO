@@ -230,23 +230,30 @@ export class InventoryStoreService {
       const item = itemResult.rows[0];
       if (!item) throw new NotFoundException('Không tìm thấy nguyên liệu');
 
-      const purchaseUnit = item.purchaseUnit ?? item.unit;
-      const inputUnit = input.inputUnit ?? purchaseUnit;
+      const baseUnit = item.unit.trim();
+      const purchaseUnit = (item.purchaseUnit ?? item.unit).trim();
+      const defaultUnit = type === 'OUT' ? baseUnit : purchaseUnit;
+      const inputUnit = input.inputUnit?.trim() || defaultUnit;
       let conversionRate: number;
-      if (inputUnit === item.unit) {
+      if (inputUnit === baseUnit) {
         conversionRate = 1;
       } else if (inputUnit === purchaseUnit) {
         conversionRate = Number(item.conversionRate ?? 1);
       } else {
         throw new BadRequestException(
-          'inputUnit phải là đơn vị tồn kho hoặc đơn vị mua vào',
+          `inputUnit không hợp lệ (chấp nhận "${baseUnit}" hoặc "${purchaseUnit}")`,
         );
       }
+      if (!Number.isFinite(conversionRate) || conversionRate <= 0) {
+        throw new BadRequestException('Tỷ lệ quy đổi đơn vị không hợp lệ');
+      }
 
-      const stockQuantity = input.quantity * conversionRate;
+      const stockQuantity = roundQuantity(input.quantity * conversionRate);
       const currentQuantity = Number(item.quantity);
       if (type === 'OUT' && currentQuantity < stockQuantity) {
-        throw new BadRequestException('Số lượng tồn không thể âm');
+        throw new BadRequestException(
+          `Không đủ tồn kho "${item.name}": yêu cầu xuất ${input.quantity} ${inputUnit} (= ${stockQuantity} ${baseUnit}), hiện còn ${currentQuantity} ${baseUnit}`,
+        );
       }
 
       const normalizedInput = {
@@ -273,13 +280,18 @@ export class InventoryStoreService {
                ELSE cost_price
              END,
              updated_at = NOW()
-         WHERE id = $1 AND branch_id = $4
+         WHERE id = $1 AND branch_id = $4 AND ($2::numeric >= 0 OR quantity + $2::numeric >= 0)
          RETURNING id, branch_id AS "branchId", name, unit, purchase_unit AS "purchaseUnit",
                    conversion_rate AS "conversionRate", quantity, min_quantity AS "minQuantity",
                    cost_price AS "costPrice", updated_at AS "updatedAt"`,
         [id, delta, type === 'IN' ? totalCost : null, scope.branchId],
       );
       const updatedItem = updatedResult.rows[0];
+      if (!updatedItem) {
+        throw new BadRequestException(
+          `Không đủ tồn kho "${item.name}" để thực hiện giao dịch`,
+        );
+      }
       const transactionResult = await client.query<InventoryTransactionRow>(
         `INSERT INTO inventory_transactions (
            id, branch_id, inventory_item_id, type, quantity, unit_cost, total_cost,
@@ -499,6 +511,10 @@ function resolveTotalCost(input: InventoryMovementInput) {
 
 function roundMoney(value: number) {
   return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function roundQuantity(value: number) {
+  return Math.round((value + Number.EPSILON) * 10000) / 10000;
 }
 
 function validateDateRange(from?: string, to?: string) {

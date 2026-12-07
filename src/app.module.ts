@@ -12,6 +12,8 @@ import { AttendanceModule } from './modules/attendance/attendance.module';
 import { PayrollModule } from './modules/payroll/payroll.module';
 import { CashbookModule } from './modules/cashbook/cashbook.module';
 import { BranchesModule } from './modules/branches/branches.module';
+import { NotificationsModule } from './modules/notifications/notifications.module';
+import { HealthModule } from './modules/health/health.module';
 import { DatabaseModule } from './shared/database.module';
 
 @Module({
@@ -30,6 +32,8 @@ import { DatabaseModule } from './shared/database.module';
     PayrollModule,
     CashbookModule,
     BranchesModule,
+    NotificationsModule,
+    HealthModule,
   ],
 })
 export class AppModule {}

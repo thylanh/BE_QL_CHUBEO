@@ -43,13 +43,21 @@ export interface Order {
   completedAt?: string;
   cancelledAt?: string;
 }
+const ALLOWED_ORDER_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
+  PENDING: ['CONFIRMED', 'CANCELLED'],
+  CONFIRMED: ['PROCESSING', 'CANCELLED'],
+  PROCESSING: ['COMPLETED', 'CANCELLED'],
+  COMPLETED: [],
+  CANCELLED: [],
+};
+
 export interface CreateOrderInput {
   table: string;
   orderType: Order['orderType'];
   lines: Array<{
     menuItemId: string;
     quantity: number;
-    ingredients: OrderIngredient[];
+    ingredients?: OrderIngredient[];
   }>;
   customerCount: number;
   note?: string;
@@ -240,56 +248,104 @@ export class OrdersStoreService {
       for (const item of menuItems.values())
         if (!item.active)
           throw new ConflictException(`Món "${item.name}" hiện không khả dụng`);
+      const recipeResult = await client.query<{
+        menuItemId: string;
+        ingredientId: string;
+        amount: number;
+      }>(
+        'SELECT menu_item_id AS "menuItemId", ingredient_id AS "ingredientId", amount::float8 AS amount FROM menu_item_ingredients WHERE menu_item_id = ANY($1)',
+        [menuItemIds],
+      );
+      const recipeByMenuItem = new Map<
+        string,
+        Array<{ ingredientId: string; amount: number }>
+      >();
+      for (const row of recipeResult.rows) {
+        const list = recipeByMenuItem.get(row.menuItemId) ?? [];
+        list.push({
+          ingredientId: row.ingredientId,
+          amount: Number(row.amount),
+        });
+        recipeByMenuItem.set(row.menuItemId, list);
+      }
+
+      const resolvedLines = input.lines.map((line) => {
+        const recipe = recipeByMenuItem.get(line.menuItemId);
+        if (recipe && recipe.length > 0) {
+          return {
+            menuItemId: line.menuItemId,
+            quantity: line.quantity,
+            ingredients: recipe.map((item) => ({
+              ingredientId: item.ingredientId,
+              name: '',
+              amount: roundQuantity(item.amount * line.quantity),
+            })),
+          };
+        }
+        return {
+          menuItemId: line.menuItemId,
+          quantity: line.quantity,
+          ingredients: (line.ingredients ?? []).map((item) => ({
+            ingredientId: item.ingredientId,
+            name: item.name,
+            amount: roundQuantity(item.amount),
+          })),
+        };
+      });
+
       const ingredientIds = [
         ...new Set(
-          input.lines.flatMap((line) =>
+          resolvedLines.flatMap((line) =>
             line.ingredients.map((ingredient) => ingredient.ingredientId),
           ),
         ),
       ];
-      const ingredientResult = await client.query<{
-        id: string;
-        name: string;
-        quantity: number;
-      }>(
-        'SELECT id, name, quantity::float8 AS quantity FROM inventory WHERE id = ANY($1) AND branch_id = $2 ORDER BY id FOR UPDATE',
-        [ingredientIds, scope.branchId],
-      );
-      const ingredientInfo = new Map(
-        ingredientResult.rows.map((ingredient) => [
-          ingredient.id,
-          {
-            name: ingredient.name,
-            quantity: Number(ingredient.quantity),
-          },
-        ]),
-      );
-      if (ingredientInfo.size !== ingredientIds.length)
-        throw new NotFoundException(
-          'Không tìm thấy nguyên liệu trong kho của chi nhánh này',
+      const ingredientInfo = new Map<
+        string,
+        { name: string; unit: string; quantity: number }
+      >();
+      if (ingredientIds.length > 0) {
+        const ingredientResult = await client.query<{
+          id: string;
+          name: string;
+          unit: string;
+          quantity: number;
+        }>(
+          'SELECT id, name, unit, quantity::float8 AS quantity FROM inventory WHERE id = ANY($1) AND branch_id = $2 ORDER BY id FOR UPDATE',
+          [ingredientIds, scope.branchId],
         );
-      const ingredientStock = new Map(
-        ingredientResult.rows.map((ingredient) => [
-          ingredient.id,
-          Number(ingredient.quantity),
-        ]),
-      );
+        for (const ingredient of ingredientResult.rows) {
+          ingredientInfo.set(ingredient.id, {
+            name: ingredient.name,
+            unit: ingredient.unit,
+            quantity: Number(ingredient.quantity),
+          });
+        }
+        if (ingredientInfo.size !== ingredientIds.length)
+          throw new NotFoundException(
+            'Không tìm thấy nguyên liệu trong kho của chi nhánh này',
+          );
+      }
 
       const ingredientDemand = new Map<string, number>();
-      for (const line of input.lines)
+      for (const line of resolvedLines)
         for (const ingredient of line.ingredients)
           ingredientDemand.set(
             ingredient.ingredientId,
-            (ingredientDemand.get(ingredient.ingredientId) ?? 0) +
-              ingredient.amount,
+            roundQuantity(
+              (ingredientDemand.get(ingredient.ingredientId) ?? 0) +
+                ingredient.amount,
+            ),
           );
       for (const [ingredientId, amount] of ingredientDemand) {
-        if ((ingredientStock.get(ingredientId) ?? 0) < amount)
+        const info = ingredientInfo.get(ingredientId);
+        const available = info?.quantity ?? 0;
+        if (available < amount)
           throw new ConflictException(
-            `Không đủ tồn kho nguyên liệu "${ingredientId}" tại chi nhánh`,
+            `Không đủ tồn kho nguyên liệu "${info?.name ?? ingredientId}" tại chi nhánh (cần ${amount} ${info?.unit ?? ''}, còn ${available} ${info?.unit ?? ''})`.trim(),
           );
       }
-      const lines: OrderItem[] = input.lines.map((line) => {
+      const lines: OrderItem[] = resolvedLines.map((line) => {
         const menuItem = menuItems.get(line.menuItemId)!;
         return {
           menuItemId: line.menuItemId,
@@ -300,8 +356,8 @@ export class OrdersStoreService {
           ingredients: line.ingredients.map((ingredient) => ({
             ingredientId: ingredient.ingredientId,
             name:
-              ingredient.name.trim() ||
               ingredientInfo.get(ingredient.ingredientId)?.name ||
+              ingredient.name.trim() ||
               ingredient.ingredientId,
             amount: ingredient.amount,
           })),
@@ -311,11 +367,18 @@ export class OrdersStoreService {
         (sum, line) => sum + line.price * line.quantity,
         0,
       );
-      for (const [ingredientId, amount] of ingredientDemand)
-        await client.query(
-          'UPDATE inventory SET quantity = quantity - $2, updated_at = NOW() WHERE id = $1 AND branch_id = $3',
+      for (const [ingredientId, amount] of ingredientDemand) {
+        const deductResult = await client.query(
+          'UPDATE inventory SET quantity = quantity - $2, updated_at = NOW() WHERE id = $1 AND branch_id = $3 AND quantity >= $2',
           [ingredientId, amount, scope.branchId],
         );
+        if (!deductResult.rowCount) {
+          const info = ingredientInfo.get(ingredientId);
+          throw new ConflictException(
+            `Không đủ tồn kho nguyên liệu "${info?.name ?? ingredientId}" tại chi nhánh`,
+          );
+        }
+      }
 
       const code = 'HD' + '-' + id.split('-')[3];
       await client.query(
@@ -365,7 +428,16 @@ export class OrdersStoreService {
       );
       const order = result.rows[0];
       if (!order) return undefined;
-      if (status === 'CANCELLED' && order.status !== 'CANCELLED') {
+      if (order.status === 'CANCELLED' || order.status === 'COMPLETED') {
+        throw new ConflictException('Không thể thay đổi đơn đã kết thúc');
+      }
+      const allowedNext = ALLOWED_ORDER_TRANSITIONS[order.status] ?? [];
+      if (!allowedNext.includes(status)) {
+        throw new ConflictException(
+          `Không thể chuyển trạng thái đơn từ "${order.status}" sang "${status}". Quy trình hợp lệ: PENDING -> CONFIRMED -> PROCESSING -> COMPLETED`,
+        );
+      }
+      if (status === 'CANCELLED') {
         const lines = await client.query<{
           menu_item_id: string;
           quantity: number;
@@ -501,4 +573,8 @@ function groupOrders(rows: OrderRow[]) {
     orders.set(row.id, order);
   }
   return [...orders.values()];
+}
+
+function roundQuantity(value: number) {
+  return Math.round((value + Number.EPSILON) * 10000) / 10000;
 }
