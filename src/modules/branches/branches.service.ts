@@ -53,7 +53,14 @@ export interface BranchSummary {
   revenue: {
     orderCount: number;
     totalRevenue: number;
+    todayRevenue: number;
+    monthRevenue: number;
+    cashbookIncome: number;
+    totalIncome: number;
   };
+  totalRevenue: number;
+  todayRevenue: number;
+  monthRevenue: number;
   orders: {
     total: number;
     pending: number;
@@ -83,6 +90,8 @@ interface BranchRow extends Omit<Branch, 'createdAt' | 'updatedAt'> {
 interface BranchSummaryRow extends BranchRow {
   completedOrderCount: number | string;
   totalRevenue: number | string;
+  todayRevenue: number | string;
+  monthRevenue: number | string;
   totalOrders: number | string;
   pendingOrders: number | string;
   cancelledOrders: number | string;
@@ -137,10 +146,20 @@ export class BranchesService {
   async summarizeAll(from?: string, to?: string) {
     validateDateRange(from, to);
     const rows = await this.querySummaryRows(null, from, to);
+    const branches = rows.map((row) => mapSummaryRow(row, from, to));
     return {
       from: from ?? null,
       to: to ?? null,
-      branches: rows.map((row) => mapSummaryRow(row, from, to)),
+      totalRevenue: roundMoney(
+        branches.reduce((sum, item) => sum + item.totalRevenue, 0),
+      ),
+      todayRevenue: roundMoney(
+        branches.reduce((sum, item) => sum + item.todayRevenue, 0),
+      ),
+      monthRevenue: roundMoney(
+        branches.reduce((sum, item) => sum + item.monthRevenue, 0),
+      ),
+      branches,
     };
   }
 
@@ -340,6 +359,8 @@ export class BranchesService {
         b.updated_at AS "updatedAt",
         COALESCE(ord."completedOrderCount", 0)::int AS "completedOrderCount",
         COALESCE(ord."totalRevenue", 0)::float8 AS "totalRevenue",
+        COALESCE(ordAll."todayRevenue", 0)::float8 AS "todayRevenue",
+        COALESCE(ordAll."monthRevenue", 0)::float8 AS "monthRevenue",
         COALESCE(ord."totalOrders", 0)::int AS "totalOrders",
         COALESCE(ord."pendingOrders", 0)::int AS "pendingOrders",
         COALESCE(ord."cancelledOrders", 0)::int AS "cancelledOrders",
@@ -365,10 +386,23 @@ export class BranchesService {
                COUNT(*) FILTER (WHERE status IN ('PENDING', 'CONFIRMED', 'PROCESSING'))::int AS "pendingOrders",
                COUNT(*) FILTER (WHERE status = 'CANCELLED')::int AS "cancelledOrders"
         FROM orders
-        WHERE ($2::date IS NULL OR created_at >= $2::date)
-          AND ($3::date IS NULL OR created_at < ($3::date + INTERVAL '1 day'))
+        WHERE ($2::date IS NULL OR (created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= $2::date)
+          AND ($3::date IS NULL OR (created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= $3::date)
         GROUP BY branch_id::text
       ) ord ON ord.branch_id = b.id::text
+      LEFT JOIN (
+        SELECT branch_id::text AS branch_id,
+               COALESCE(SUM(total) FILTER (
+                 WHERE status = 'COMPLETED'
+                   AND (created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+               ), 0)::float8 AS "todayRevenue",
+               COALESCE(SUM(total) FILTER (
+                 WHERE status = 'COMPLETED'
+                   AND DATE_TRUNC('month', created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') = DATE_TRUNC('month', NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')
+               ), 0)::float8 AS "monthRevenue"
+        FROM orders
+        GROUP BY branch_id::text
+      ) ordAll ON ordAll.branch_id = b.id::text
       LEFT JOIN (
         SELECT branch_id::text AS branch_id,
                COUNT(*)::int AS "inventoryTotalItems",
@@ -383,8 +417,8 @@ export class BranchesService {
                COALESCE(SUM(amount) FILTER (WHERE type = 'INCOME'), 0)::float8 AS "cashbookIncome",
                COALESCE(SUM(amount) FILTER (WHERE type = 'EXPENSE'), 0)::float8 AS "cashbookExpense"
         FROM shop_cashbook_entries
-        WHERE ($2::date IS NULL OR occurred_at >= $2::date)
-          AND ($3::date IS NULL OR occurred_at < ($3::date + INTERVAL '1 day'))
+        WHERE ($2::date IS NULL OR (occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= $2::date)
+          AND ($3::date IS NULL OR (occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= $3::date)
         GROUP BY branch_id::text
       ) cb ON cb.branch_id = b.id::text
       LEFT JOIN (
@@ -466,17 +500,27 @@ function mapSummaryRow(
   from?: string,
   to?: string,
 ): BranchSummary {
-  const income = Number(row.cashbookIncome ?? 0);
-  const expense = Number(row.cashbookExpense ?? 0);
+  const income = roundMoney(Number(row.cashbookIncome ?? 0));
+  const expense = roundMoney(Number(row.cashbookExpense ?? 0));
   const employeeCount = Number(row.employeeCount ?? 0);
+  const totalRevenue = roundMoney(Number(row.totalRevenue ?? 0));
+  const todayRevenue = roundMoney(Number(row.todayRevenue ?? 0));
+  const monthRevenue = roundMoney(Number(row.monthRevenue ?? 0));
 
   return {
     branch: mapBranch(row),
     from: from ?? null,
     to: to ?? null,
+    totalRevenue,
+    todayRevenue,
+    monthRevenue,
     revenue: {
       orderCount: Number(row.completedOrderCount ?? 0),
-      totalRevenue: Number(row.totalRevenue ?? 0),
+      totalRevenue,
+      todayRevenue,
+      monthRevenue,
+      cashbookIncome: income,
+      totalIncome: roundMoney(totalRevenue + income),
     },
     orders: {
       total: Number(row.totalOrders ?? 0),
@@ -532,4 +576,8 @@ function isPostgresError(
     'code' in error &&
     error.code === code
   );
+}
+
+function roundMoney(value: number) {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
 }

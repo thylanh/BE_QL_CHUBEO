@@ -59,8 +59,8 @@ Chỉ role `ADMIN` được quản lý người dùng/tài khoản:
 Chạy `migrations/remove-tenants.sql` (nếu có DB cũ), sau đó chạy `migrations/branch-management.sql` và `migrations/branch-isolation.sql`.
 
 - `GET /api/branches` (ADMIN, MANAGER): danh sách chi nhánh trong hệ thống (kèm `tableCount`, `employeeCount`).
-- `GET /api/branches/summary?from=YYYY-MM-DD&to=YYYY-MM-DD` (ADMIN): tổng hợp riêng biệt doanh thu, đơn hàng, tồn kho, thu chi, thực đơn và nhân sự của từng chi nhánh.
-- `GET /api/branches/:id/summary?from=YYYY-MM-DD&to=YYYY-MM-DD` (ADMIN, MANAGER): tổng hợp riêng của chi nhánh `:id` (`MANAGER` chỉ xem được chi nhánh của mình).
+- `GET /api/branches/summary?from=YYYY-MM-DD&to=YYYY-MM-DD` (ADMIN): tổng hợp riêng biệt doanh thu (`totalRevenue`, `todayRevenue`, `monthRevenue`, `revenue`), đơn hàng, tồn kho, thu chi, thực đơn và nhân sự của từng chi nhánh (kèm tổng toàn hệ thống ở root).
+- `GET /api/branches/:id/summary?from=YYYY-MM-DD&to=YYYY-MM-DD` (ADMIN, MANAGER): tổng hợp riêng của chi nhánh `:id` kèm doanh thu (`totalRevenue`, `todayRevenue`, `monthRevenue`, `revenue`) (`MANAGER` chỉ xem được chi nhánh của mình).
 - `GET /api/branches/:id` (ADMIN, MANAGER): chi tiết chi nhánh.
 - `POST /api/branches` (ADMIN): tạo chi nhánh.
 - `POST /api/branches/:id/switch` (ADMIN): chuyển session hiện tại sang thao tác trên chi nhánh `:id`.
@@ -97,7 +97,7 @@ Tất cả các module nghiệp vụ (`orders`, `reports`, `menu`, `inventory`, 
 ### Inventory
 
 - `GET /api/inventory`
-- `GET /api/inventory/summary` (số mặt hàng, mặt hàng sắp hết/hết hàng, giá trị tồn kho)
+- `GET /api/inventory/summary` (số mặt hàng, mặt hàng sắp hết/hết hàng, giá trị tồn kho và doanh thu `totalRevenue`, `todayRevenue`, `monthRevenue`, `revenue` của chi nhánh)
 - `GET /api/inventory/:id`
 - `POST /api/inventory` (ADMIN, MANAGER; body: `{"name":"Dồi","unit":"bịch","conversionUnit":15,"quantity":10,"minQuantity":2,"costPrice":25000}`)
 - `DELETE /api/inventory/:id` (ADMIN, MANAGER)
@@ -117,7 +117,7 @@ Tất cả các module nghiệp vụ (`orders`, `reports`, `menu`, `inventory`, 
 ### Attendance
 
 - `GET /api/attendance?employeeId=&month=YYYY-MM&from=YYYY-MM-DD&to=YYYY-MM-DD&approvalStatus=PENDING|APPROVED|REJECTED` (ADMIN, MANAGER, STAFF; `STAFF` chỉ xem được của mình)
-- `GET /api/attendance/summary?month=YYYY-MM&from=YYYY-MM-DD&to=YYYY-MM-DD&employeeId=` (ADMIN, MANAGER, STAFF; tổng hợp số ngày làm, số giờ làm, tăng ca, đi muộn)
+- `GET /api/attendance/summary?month=YYYY-MM&from=YYYY-MM-DD&to=YYYY-MM-DD&employeeId=` (ADMIN, MANAGER, STAFF; tổng hợp số ngày làm, số giờ làm, tăng ca, đi muộn và `branchRevenue` của chi nhánh trong kỳ)
 - `POST /api/attendance/check-in` (ADMIN, MANAGER, STAFF; ghi nhận thời gian vào làm, xác định đi muộn sau 08:30)
 - `POST /api/attendance/check-out` (ADMIN, MANAGER, STAFF; ghi nhận thời gian ra, tự động tính tổng phút/giờ làm và tăng ca > 8 giờ)
 - `PATCH /api/attendance/:id` (ADMIN, MANAGER; chỉnh sửa giờ công `checkIn`/`checkOut`/`totalMinutes`/`hoursWorked`/`overtimeMinutes`, ghi chú lý do `reason`/`note` và trạng thái duyệt)

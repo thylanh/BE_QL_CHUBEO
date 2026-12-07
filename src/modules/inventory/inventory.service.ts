@@ -129,27 +129,64 @@ export class InventoryStoreService {
   }
 
   async getInventorySummary(scope: BranchScope) {
-    const result = await this.database.query<{
-      totalItems: number | string;
-      lowStockCount: number | string;
-      outOfStockCount: number | string;
-      totalValue: number | string;
-    }>(
-      `SELECT COUNT(*)::int AS "totalItems",
-              COUNT(*) FILTER (WHERE quantity <= min_quantity)::int AS "lowStockCount",
-              COUNT(*) FILTER (WHERE quantity <= 0)::int AS "outOfStockCount",
-              COALESCE(SUM(quantity * cost_price), 0)::float8 AS "totalValue"
-       FROM inventory
-       WHERE branch_id = $1`,
-      [scope.branchId],
-    );
-    const row = result.rows[0];
+    const [invResult, revenueResult] = await Promise.all([
+      this.database.query<{
+        totalItems: number | string;
+        lowStockCount: number | string;
+        outOfStockCount: number | string;
+        totalValue: number | string;
+      }>(
+        `SELECT COUNT(*)::int AS "totalItems",
+                COUNT(*) FILTER (WHERE quantity <= min_quantity)::int AS "lowStockCount",
+                COUNT(*) FILTER (WHERE quantity <= 0)::int AS "outOfStockCount",
+                COALESCE(SUM(quantity * cost_price), 0)::float8 AS "totalValue"
+         FROM inventory
+         WHERE branch_id = $1`,
+        [scope.branchId],
+      ),
+      this.database.query<{
+        orderCount: number | string;
+        totalRevenue: number | string;
+        todayRevenue: number | string;
+        monthRevenue: number | string;
+      }>(
+        `SELECT COUNT(*) FILTER (WHERE status = 'COMPLETED')::int AS "orderCount",
+                COALESCE(SUM(total) FILTER (WHERE status = 'COMPLETED'), 0)::float8 AS "totalRevenue",
+                COALESCE(SUM(total) FILTER (
+                  WHERE status = 'COMPLETED'
+                    AND (created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                ), 0)::float8 AS "todayRevenue",
+                COALESCE(SUM(total) FILTER (
+                  WHERE status = 'COMPLETED'
+                    AND DATE_TRUNC('month', created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') = DATE_TRUNC('month', NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')
+                ), 0)::float8 AS "monthRevenue"
+         FROM orders
+         WHERE branch_id = $1`,
+        [scope.branchId],
+      ),
+    ]);
+
+    const row = invResult.rows[0];
+    const rev = revenueResult.rows[0];
+    const totalRevenue = roundMoney(Number(rev?.totalRevenue ?? 0));
+    const todayRevenue = roundMoney(Number(rev?.todayRevenue ?? 0));
+    const monthRevenue = roundMoney(Number(rev?.monthRevenue ?? 0));
+
     return {
       branchId: scope.branchId,
       totalItems: Number(row?.totalItems ?? 0),
       lowStockCount: Number(row?.lowStockCount ?? 0),
       outOfStockCount: Number(row?.outOfStockCount ?? 0),
       totalValue: Number(row?.totalValue ?? 0),
+      totalRevenue,
+      todayRevenue,
+      monthRevenue,
+      revenue: {
+        orderCount: Number(rev?.orderCount ?? 0),
+        totalRevenue,
+        todayRevenue,
+        monthRevenue,
+      },
     };
   }
 

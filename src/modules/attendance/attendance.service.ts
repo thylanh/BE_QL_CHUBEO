@@ -807,10 +807,32 @@ export class AttendanceService implements OnModuleInit {
       },
     );
 
+    const revResult = await this.database.query<{
+      orderCount: number | string;
+      totalRevenue: number | string;
+    }>(
+      `SELECT COUNT(*)::int AS "orderCount",
+              COALESCE(SUM(total), 0)::float8 AS "totalRevenue"
+       FROM orders
+       WHERE branch_id = $1
+         AND status = 'COMPLETED'
+         AND ($2::date IS NULL OR (created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= $2::date)
+         AND ($3::date IS NULL OR (created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= $3::date)`,
+      [scope.branchId, fromDate, toDate],
+    );
+
     return {
       branchId: scope.branchId,
       from: fromDate,
       to: toDate,
+      branchRevenue: {
+        orderCount: Number(revResult.rows[0]?.orderCount ?? 0),
+        totalRevenue:
+          Math.round(
+            (Number(revResult.rows[0]?.totalRevenue ?? 0) + Number.EPSILON) *
+              100,
+          ) / 100,
+      },
       summary: {
         employeeCount: byEmployee.length,
         ...totals,
