@@ -1,18 +1,9 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { PoolClient } from 'pg';
 import { BranchScope } from '../../shared/branch-context';
 import { DatabaseService } from '../../shared/database.service';
 
-export interface MenuIngredient {
-  ingredient_id: string;
-  amount: number;
-  quantity: number;
-}
-export interface MenuIngredientInput {
-  ingredient_id: string;
-  amount: number;
-}
 export interface MenuItem {
   id: string;
   branchId?: string;
@@ -22,13 +13,10 @@ export interface MenuItem {
   category: string | null;
   description: string | null;
   image: string | null;
-  menu_item_ingredients: MenuIngredient[];
   active: boolean;
 }
-type MenuRow = Omit<MenuItem, 'menu_item_ingredients'> & {
-  ingredient_id?: string;
-  amount?: number;
-  quantity?: number;
+type MenuRow = Omit<MenuItem, 'created_at'> & {
+  created_at: Date | string;
 };
 export interface MenuInput {
   name: string;
@@ -37,9 +25,8 @@ export interface MenuInput {
   description?: string | null;
   image?: string | null;
   active?: boolean;
-  ingredients?: MenuIngredientInput[];
 }
-const menuQuery = `SELECT m.id, m.branch_id AS "branchId", m.name, m.price::float8, m.category, m.description, m.image, m.created_at, m.active, mi.ingredient_id, mi.amount::float8, COALESCE(i.quantity, 0)::float8 AS quantity FROM menu_items m LEFT JOIN menu_item_ingredients mi ON mi.menu_item_id = m.id LEFT JOIN inventory i ON i.id = mi.ingredient_id AND i.branch_id = m.branch_id`;
+const menuQuery = `SELECT m.id, m.branch_id AS "branchId", m.name, m.price::float8 AS price, m.category, m.description, m.image, m.created_at, m.active FROM menu_items m`;
 
 @Injectable()
 export class MenuStoreService {
@@ -50,7 +37,7 @@ export class MenuStoreService {
       `${menuQuery} WHERE m.branch_id = $1 ORDER BY m.name`,
       [scope.branchId],
     );
-    const items = groupMenuItems(result.rows);
+    const items = result.rows.map(normalizeMenuItem);
     if (active === undefined) return items;
     return items.filter((item) => item.active === active);
   }
@@ -61,7 +48,7 @@ export class MenuStoreService {
       `${menuQuery} WHERE m.id = $1 AND m.branch_id = $2`,
       [id, scope.branchId],
     );
-    return groupMenuItems(result.rows)[0];
+    return result.rows[0] ? normalizeMenuItem(result.rows[0]) : undefined;
   }
 
   //Tạo món ăn mới
@@ -81,7 +68,6 @@ export class MenuStoreService {
           input.active ?? true,
         ],
       );
-      await replaceIngredients(client, id, input.ingredients ?? [], scope);
       return getMenuItemWithClient(client, id, scope);
     });
   }
@@ -121,19 +107,33 @@ export class MenuStoreService {
         );
         if (!result.rowCount) return undefined;
       }
-      if (input.ingredients !== undefined)
-        await replaceIngredients(client, id, input.ingredients, scope);
       return getMenuItemWithClient(client, id, scope);
     });
   }
 
   //Xóa món ăn
   async deleteMenuItem(id: string, scope: BranchScope) {
-    const result = await this.database.query(
-      'DELETE FROM menu_items WHERE id = $1 AND branch_id = $2 RETURNING id',
-      [id, scope.branchId],
-    );
-    return result.rowCount ? true : false;
+    return this.database.transaction(async (client) => {
+      const existing = await client.query<{ id: string }>(
+        'SELECT id FROM menu_items WHERE id = $1 AND branch_id = $2',
+        [id, scope.branchId],
+      );
+      if (!existing.rowCount) return false;
+      const recipeTable = await client.query<{ exists: boolean }>(
+        "SELECT to_regclass('menu_item_ingredients') IS NOT NULL AS exists",
+      );
+      if (recipeTable.rows[0]?.exists) {
+        await client.query(
+          'DELETE FROM menu_item_ingredients WHERE menu_item_id = $1',
+          [id],
+        );
+      }
+      const result = await client.query(
+        'DELETE FROM menu_items WHERE id = $1 AND branch_id = $2 RETURNING id',
+        [id, scope.branchId],
+      );
+      return Boolean(result.rowCount);
+    });
   }
 }
 
@@ -146,73 +146,19 @@ async function getMenuItemWithClient(
     `${menuQuery} WHERE m.id = $1 AND m.branch_id = $2`,
     [id, scope.branchId],
   );
-  return groupMenuItems(result.rows)[0];
+  return result.rows[0] ? normalizeMenuItem(result.rows[0]) : undefined;
 }
 
-async function replaceIngredients(
-  client: PoolClient,
-  menuItemId: string,
-  ingredients: MenuIngredientInput[],
-  scope: BranchScope,
-) {
-  await client.query(
-    'DELETE FROM menu_item_ingredients WHERE menu_item_id = $1',
-    [menuItemId],
-  );
-  if (!ingredients.length) return;
-
-  const ingredientIds = [
-    ...new Set(ingredients.map((item) => item.ingredient_id)),
-  ];
-  const inventoryResult = await client.query<{ id: string }>(
-    'SELECT id FROM inventory WHERE id = ANY($1) AND branch_id = $2',
-    [ingredientIds, scope.branchId],
-  );
-  const existingIds = new Set(inventoryResult.rows.map((row) => row.id));
-  const missingIds = ingredientIds.filter((id) => !existingIds.has(id));
-  if (missingIds.length) {
-    throw new BadRequestException(
-      `Nguyên liệu không tồn tại trong kho của chi nhánh này (ID: ${missingIds.join(', ')})`,
-    );
-  }
-
-  for (const ingredient of ingredients)
-    await client.query(
-      'INSERT INTO menu_item_ingredients (menu_item_id, ingredient_id, amount) VALUES ($1, $2, $3)',
-      [menuItemId, ingredient.ingredient_id, ingredient.amount],
-    );
-}
-
-function groupMenuItems(rows: MenuRow[]) {
-  const items = new Map<string, MenuItem>();
-  for (const row of rows) {
-    const item = items.get(row.id) ?? {
-      id: row.id,
-      ...(row.branchId ? { branchId: row.branchId } : {}),
-      name: row.name,
-      price: Number(row.price),
-      created_at: new Date(row.created_at).toISOString(),
-      category: row.category ?? null,
-      description: row.description ?? null,
-      image: row.image ?? null,
-      menu_item_ingredients: [],
-      active: row.active,
-    };
-    if (row.ingredient_id) {
-      item.menu_item_ingredients.push({
-        ingredient_id: row.ingredient_id,
-        amount: Number(row.amount),
-        quantity: Number(row.quantity),
-      });
-    }
-    items.set(row.id, item);
-  }
-  return [...items.values()].map((item) => {
-    item.active =
-      item.active &&
-      item.menu_item_ingredients.every(
-        (ingredient) => ingredient.quantity >= ingredient.amount,
-      );
-    return item;
-  });
+function normalizeMenuItem(row: MenuRow): MenuItem {
+  return {
+    id: row.id,
+    ...(row.branchId ? { branchId: row.branchId } : {}),
+    name: row.name,
+    price: Number(row.price),
+    created_at: new Date(row.created_at).toISOString(),
+    category: row.category ?? null,
+    description: row.description ?? null,
+    image: row.image ?? null,
+    active: Boolean(row.active),
+  };
 }

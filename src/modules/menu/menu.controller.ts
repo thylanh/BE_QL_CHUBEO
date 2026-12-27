@@ -110,21 +110,13 @@ function validateMenuInput(
     throw new BadRequestException('Giá món là bắt buộc');
   if (body.active !== undefined && typeof body.active !== 'boolean')
     throw new BadRequestException('active phải là boolean');
-  if (body.ingredients !== undefined) {
-    if (!Array.isArray(body.ingredients))
-      throw new BadRequestException('ingredients phải là một mảng');
-    for (const ingredient of body.ingredients)
-      if (
-        !ingredient?.ingredient_id ||
-        !Number.isFinite(Number(ingredient.amount)) ||
-        Number(ingredient.amount) <= 0
-      )
-        throw new BadRequestException(
-          'Nguyên liệu phải có ingredient_id và amount lớn hơn 0',
-        );
-  }
   return {
-    ...body,
+    ...(body.category !== undefined ? { category: body.category } : {}),
+    ...(body.description !== undefined
+      ? { description: body.description }
+      : {}),
+    ...(body.image !== undefined ? { image: body.image } : {}),
+    ...(body.active !== undefined ? { active: body.active } : {}),
     ...(name === undefined ? {} : { name }),
     ...(price === undefined ? {} : { price }),
   } as MenuInput;

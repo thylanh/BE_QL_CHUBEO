@@ -11,18 +11,12 @@ import { DatabaseService } from '../../shared/database.service';
 export type OrderStatus =
   'PENDING' | 'CONFIRMED' | 'PROCESSING' | 'COMPLETED' | 'CANCELLED';
 export type OrderPeriod = 'today' | 'week' | 'month';
-export interface OrderIngredient {
-  ingredientId: string;
-  name: string;
-  amount: number;
-}
 export interface OrderItem {
   menuItemId: string;
   name: string;
   price: number;
   quantity: number;
   total: number;
-  ingredients: OrderIngredient[];
 }
 export interface Order {
   id: string;
@@ -37,7 +31,6 @@ export interface Order {
   serviceFee: number;
   total: number;
   status: OrderStatus;
-  inventoryDeducted: boolean;
   createdBy: string;
   createdAt: string;
   completedAt?: string;
@@ -57,7 +50,6 @@ export interface CreateOrderInput {
   lines: Array<{
     menuItemId: string;
     quantity: number;
-    ingredients?: OrderIngredient[];
   }>;
   customerCount: number;
   note?: string;
@@ -97,7 +89,7 @@ export interface OrderReceipt {
 
 type OrderRow = Omit<Order, 'lines'> & { line: OrderItem | null };
 
-const orderQuery = `SELECT o.id, o.branch_id AS "branchId", COALESCE(o.table_name, '') AS "table", COALESCE(o.order_type, 'Tại quán') AS "orderType", o.customer_count AS "customerCount", o.total::float8 - o.service_fee::float8 AS subtotal, o.service_fee::float8 AS "serviceFee", o.total::float8, o.status, o.note, o.inventory_deducted AS "inventoryDeducted", o.created_by AS "createdBy", o.created_at AS "createdAt", o.completed_at AS "completedAt", o.cancelled_at AS "cancelledAt", CASE WHEN oi.menu_item_id IS NULL THEN NULL ELSE json_build_object('menuItemId', oi.menu_item_id, 'name', oi.name, 'quantity', oi.quantity, 'price', oi.price::float8, 'total', oi.total::float8, 'ingredients', COALESCE(oi.ingredients, '[]'::jsonb)) END AS line FROM orders o LEFT JOIN order_items oi ON oi.order_id = o.id`;
+const orderQuery = `SELECT o.id, o.branch_id AS "branchId", COALESCE(o.table_name, '') AS "table", COALESCE(o.order_type, 'Tại quán') AS "orderType", o.customer_count AS "customerCount", o.total::float8 - o.service_fee::float8 AS subtotal, o.service_fee::float8 AS "serviceFee", o.total::float8, o.status, o.note, o.created_by AS "createdBy", o.created_at AS "createdAt", o.completed_at AS "completedAt", o.cancelled_at AS "cancelledAt", CASE WHEN oi.menu_item_id IS NULL THEN NULL ELSE json_build_object('menuItemId', oi.menu_item_id, 'name', oi.name, 'quantity', oi.quantity, 'price', oi.price::float8, 'total', oi.total::float8) END AS line FROM orders o LEFT JOIN order_items oi ON oi.order_id = o.id`;
 
 @Injectable()
 export class OrdersStoreService {
@@ -237,7 +229,7 @@ export class OrdersStoreService {
         price: number;
         active: boolean;
       }>(
-        'SELECT id, name, price::float8 AS price, active FROM menu_items WHERE id = ANY($1) AND branch_id = $2 ORDER BY id FOR UPDATE',
+        'SELECT id, name, price::float8 AS price, active FROM menu_items WHERE id = ANY($1) AND branch_id = $2 ORDER BY id',
         [menuItemIds, scope.branchId],
       );
       const menuItems = new Map(menuResult.rows.map((item) => [item.id, item]));
@@ -248,137 +240,22 @@ export class OrdersStoreService {
       for (const item of menuItems.values())
         if (!item.active)
           throw new ConflictException(`Món "${item.name}" hiện không khả dụng`);
-      const recipeResult = await client.query<{
-        menuItemId: string;
-        ingredientId: string;
-        amount: number;
-      }>(
-        'SELECT menu_item_id AS "menuItemId", ingredient_id AS "ingredientId", amount::float8 AS amount FROM menu_item_ingredients WHERE menu_item_id = ANY($1)',
-        [menuItemIds],
-      );
-      const recipeByMenuItem = new Map<
-        string,
-        Array<{ ingredientId: string; amount: number }>
-      >();
-      for (const row of recipeResult.rows) {
-        const list = recipeByMenuItem.get(row.menuItemId) ?? [];
-        list.push({
-          ingredientId: row.ingredientId,
-          amount: Number(row.amount),
-        });
-        recipeByMenuItem.set(row.menuItemId, list);
-      }
 
-      const resolvedLines = input.lines.map((line) => {
-        const recipe = recipeByMenuItem.get(line.menuItemId);
-        if (recipe && recipe.length > 0) {
-          return {
-            menuItemId: line.menuItemId,
-            quantity: line.quantity,
-            ingredients: recipe.map((item) => ({
-              ingredientId: item.ingredientId,
-              name: '',
-              amount: roundQuantity(item.amount * line.quantity),
-            })),
-          };
-        }
-        return {
-          menuItemId: line.menuItemId,
-          quantity: line.quantity,
-          ingredients: (line.ingredients ?? []).map((item) => ({
-            ingredientId: item.ingredientId,
-            name: item.name,
-            amount: roundQuantity(item.amount),
-          })),
-        };
-      });
-
-      const ingredientIds = [
-        ...new Set(
-          resolvedLines.flatMap((line) =>
-            line.ingredients.map((ingredient) => ingredient.ingredientId),
-          ),
-        ),
-      ];
-      const ingredientInfo = new Map<
-        string,
-        { name: string; unit: string; quantity: number }
-      >();
-      if (ingredientIds.length > 0) {
-        const ingredientResult = await client.query<{
-          id: string;
-          name: string;
-          unit: string;
-          quantity: number;
-        }>(
-          'SELECT id, name, unit, quantity::float8 AS quantity FROM inventory WHERE id = ANY($1) AND branch_id = $2 ORDER BY id FOR UPDATE',
-          [ingredientIds, scope.branchId],
-        );
-        for (const ingredient of ingredientResult.rows) {
-          ingredientInfo.set(ingredient.id, {
-            name: ingredient.name,
-            unit: ingredient.unit,
-            quantity: Number(ingredient.quantity),
-          });
-        }
-        if (ingredientInfo.size !== ingredientIds.length)
-          throw new NotFoundException(
-            'Không tìm thấy nguyên liệu trong kho của chi nhánh này',
-          );
-      }
-
-      const ingredientDemand = new Map<string, number>();
-      for (const line of resolvedLines)
-        for (const ingredient of line.ingredients)
-          ingredientDemand.set(
-            ingredient.ingredientId,
-            roundQuantity(
-              (ingredientDemand.get(ingredient.ingredientId) ?? 0) +
-                ingredient.amount,
-            ),
-          );
-      for (const [ingredientId, amount] of ingredientDemand) {
-        const info = ingredientInfo.get(ingredientId);
-        const available = info?.quantity ?? 0;
-        if (available < amount)
-          throw new ConflictException(
-            `Không đủ tồn kho nguyên liệu "${info?.name ?? ingredientId}" tại chi nhánh (cần ${amount} ${info?.unit ?? ''}, còn ${available} ${info?.unit ?? ''})`.trim(),
-          );
-      }
-      const lines: OrderItem[] = resolvedLines.map((line) => {
+      const lines: OrderItem[] = input.lines.map((line) => {
         const menuItem = menuItems.get(line.menuItemId)!;
+        const price = Number(menuItem.price);
         return {
           menuItemId: line.menuItemId,
           name: menuItem.name,
-          price: Number(menuItem.price),
+          price,
           quantity: line.quantity,
-          total: Number(menuItem.price) * line.quantity,
-          ingredients: line.ingredients.map((ingredient) => ({
-            ingredientId: ingredient.ingredientId,
-            name:
-              ingredientInfo.get(ingredient.ingredientId)?.name ||
-              ingredient.name.trim() ||
-              ingredient.ingredientId,
-            amount: ingredient.amount,
-          })),
+          total: price * line.quantity,
         };
       });
       const subtotal = lines.reduce(
         (sum, line) => sum + line.price * line.quantity,
         0,
       );
-      for (const [ingredientId, amount] of ingredientDemand) {
-        const deductResult = await client.query(
-          'UPDATE inventory SET quantity = quantity - $2, updated_at = NOW() WHERE id = $1 AND branch_id = $3 AND quantity >= $2',
-          [ingredientId, amount, scope.branchId],
-        );
-        if (!deductResult.rowCount) {
-          const info = ingredientInfo.get(ingredientId);
-          throw new ConflictException(
-            `Không đủ tồn kho nguyên liệu "${info?.name ?? ingredientId}" tại chi nhánh`,
-          );
-        }
-      }
 
       const code = 'HD' + '-' + id.split('-')[3];
       await client.query(
@@ -394,13 +271,13 @@ export class OrdersStoreService {
           serviceFee,
           'PENDING',
           input.note ?? null,
-          true,
+          false,
           createdBy,
         ],
       );
       for (const line of lines)
         await client.query(
-          'INSERT INTO order_items (order_id, menu_item_id, name, quantity, price, total, ingredients) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)',
+          "INSERT INTO order_items (order_id, menu_item_id, name, quantity, price, total, ingredients) VALUES ($1, $2, $3, $4, $5, $6, '[]'::jsonb)",
           [
             id,
             line.menuItemId,
@@ -408,7 +285,6 @@ export class OrdersStoreService {
             line.quantity,
             line.price,
             line.total,
-            JSON.stringify(line.ingredients),
           ],
         );
 
@@ -436,24 +312,6 @@ export class OrdersStoreService {
         throw new ConflictException(
           `Không thể chuyển trạng thái đơn từ "${order.status}" sang "${status}". Quy trình hợp lệ: PENDING -> CONFIRMED -> PROCESSING -> COMPLETED`,
         );
-      }
-      if (status === 'CANCELLED') {
-        const lines = await client.query<{
-          menu_item_id: string;
-          quantity: number;
-          ingredients: OrderIngredient[];
-        }>(
-          'SELECT menu_item_id, quantity, ingredients FROM order_items WHERE order_id = $1',
-          [id],
-        );
-        for (const line of lines.rows) {
-          for (const ingredient of line.ingredients) {
-            await client.query(
-              'UPDATE inventory SET quantity = quantity + $2, updated_at = NOW() WHERE id = $1 AND branch_id = $3',
-              [ingredient.ingredientId, ingredient.amount, scope.branchId],
-            );
-          }
-        }
       }
       await client.query(
         "UPDATE orders SET status = $2, updated_at = NOW(), completed_at = CASE WHEN $2 = 'COMPLETED' THEN NOW() ELSE completed_at END, cancelled_at = CASE WHEN $2 = 'CANCELLED' THEN NOW() ELSE cancelled_at END WHERE id = $1 AND branch_id = $3",
@@ -559,7 +417,6 @@ function groupOrders(rows: OrderRow[]) {
       serviceFee: Number(row.serviceFee),
       total: Number(row.total),
       status: row.status,
-      inventoryDeducted: row.inventoryDeducted,
       createdBy: row.createdBy,
       createdAt: new Date(row.createdAt).toISOString(),
       completedAt: row.completedAt
@@ -573,8 +430,4 @@ function groupOrders(rows: OrderRow[]) {
     orders.set(row.id, order);
   }
   return [...orders.values()];
-}
-
-function roundQuantity(value: number) {
-  return Math.round((value + Number.EPSILON) * 10000) / 10000;
 }

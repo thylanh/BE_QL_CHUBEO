@@ -229,11 +229,27 @@ export class InventoryStoreService {
 
   async deleteInventoryItem(id: string, scope: BranchScope) {
     try {
-      const result = await this.database.query<InventoryItem>(
-        'DELETE FROM inventory WHERE id = $1 AND branch_id = $2 RETURNING id, branch_id AS "branchId", name, unit, purchase_unit AS "purchaseUnit", conversion_rate AS "conversionRate", quantity, min_quantity AS "minQuantity", cost_price AS "costPrice", updated_at AS "updatedAt"',
-        [id, scope.branchId],
-      );
-      return result.rows[0] && normalizeInventory(result.rows[0]);
+      return await this.database.transaction(async (client) => {
+        const existing = await client.query<{ id: string }>(
+          'SELECT id FROM inventory WHERE id = $1 AND branch_id = $2',
+          [id, scope.branchId],
+        );
+        if (!existing.rowCount) return undefined;
+        const recipeTable = await client.query<{ exists: boolean }>(
+          "SELECT to_regclass('menu_item_ingredients') IS NOT NULL AS exists",
+        );
+        if (recipeTable.rows[0]?.exists) {
+          await client.query(
+            'DELETE FROM menu_item_ingredients WHERE ingredient_id = $1',
+            [id],
+          );
+        }
+        const result = await client.query<InventoryItem>(
+          'DELETE FROM inventory WHERE id = $1 AND branch_id = $2 RETURNING id, branch_id AS "branchId", name, unit, purchase_unit AS "purchaseUnit", conversion_rate AS "conversionRate", quantity, min_quantity AS "minQuantity", cost_price AS "costPrice", updated_at AS "updatedAt"',
+          [id, scope.branchId],
+        );
+        return result.rows[0] && normalizeInventory(result.rows[0]);
+      });
     } catch (error) {
       if (
         typeof error === 'object' &&
@@ -242,7 +258,7 @@ export class InventoryStoreService {
         (error as { code?: unknown }).code === '23503'
       ) {
         throw new ConflictException(
-          'Không thể xóa nguyên liệu đang được sử dụng trong thực đơn hoặc lịch sử kho',
+          'Không thể xóa nguyên liệu đang có trong lịch sử xuất nhập kho',
         );
       }
       throw error;

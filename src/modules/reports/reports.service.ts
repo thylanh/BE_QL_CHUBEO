@@ -967,18 +967,18 @@ export class ReportsStoreService implements OnModuleInit {
       ),
       this.database.query<{ cogs: number | string }>(
         `SELECT COALESCE(SUM(
-                  COALESCE((ing->>'amount')::float8, 0) * COALESCE(i.cost_price, 0)::float8
+                  COALESCE(t.quantity, 0)::float8 *
+                  COALESCE(t.conversion_rate, 1)::float8 *
+                  COALESCE(i.cost_price, 0)::float8
                 ), 0)::float8 AS cogs
-         FROM orders o
-         JOIN order_items oi ON oi.order_id = o.id
-         CROSS JOIN LATERAL jsonb_array_elements(COALESCE(oi.ingredients, '[]'::jsonb)) AS ing
-         LEFT JOIN inventory i
-           ON i.id::text = (ing->>'ingredientId')
-          AND i.branch_id = o.branch_id
-         WHERE o.branch_id = $1
-           AND o.status = 'COMPLETED'
-           AND (o.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= $2::date
-           AND (o.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= $3::date`,
+         FROM inventory_transactions t
+         JOIN inventory i
+           ON i.id = t.inventory_item_id
+          AND i.branch_id = t.branch_id
+         WHERE t.branch_id = $1
+           AND t.type = 'OUT'
+           AND (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= $2::date
+           AND (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= $3::date`,
         [branchId, fromDate, toDate],
       ),
     ]);

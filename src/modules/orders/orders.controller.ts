@@ -123,28 +123,7 @@ function validateCreateOrderInput(
       throw new BadRequestException(
         'Mỗi món phải có menuItemId và quantity là số nguyên dương',
       );
-    if (line.ingredients !== undefined && !Array.isArray(line.ingredients))
-      throw new BadRequestException('ingredients phải là một mảng');
-    const ingredients = (line.ingredients ?? []).map((ingredient) => {
-      const ingredientId =
-        typeof ingredient?.ingredientId === 'string'
-          ? ingredient.ingredientId.trim()
-          : '';
-      const name =
-        typeof ingredient?.name === 'string' ? ingredient.name.trim() : '';
-      const amount = ingredient?.amount;
-      if (
-        !ingredientId ||
-        typeof amount !== 'number' ||
-        !Number.isFinite(amount) ||
-        amount <= 0
-      )
-        throw new BadRequestException(
-          'Mỗi nguyên liệu phải có ingredientId và amount là số dương',
-        );
-      return { ingredientId, name, amount };
-    });
-    return { menuItemId, quantity, ingredients };
+    return { menuItemId, quantity };
   });
 
   const customerCount = payload.customerCount;
