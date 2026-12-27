@@ -5,8 +5,10 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { PoolClient } from 'pg';
 import { BranchScope } from '../../shared/branch-context';
 import { DatabaseService } from '../../shared/database.service';
+import { removeDiacritics } from './inventory-ai.parser';
 
 export interface InventoryInput {
   name: string;
@@ -65,6 +67,29 @@ export interface InventoryMovementInput {
   totalCost?: number;
   referenceId?: string;
   note?: string;
+}
+
+export interface BatchInventoryMovementItemInput {
+  inventoryItemId?: string;
+  createIfMissing?: {
+    name: string;
+    unit: string;
+    minQuantity?: number;
+    costPrice?: number;
+  };
+  type: 'IN' | 'OUT';
+  quantity: number;
+  inputUnit?: string;
+  unitCost?: number;
+  totalCost?: number;
+  referenceId?: string;
+  note?: string;
+}
+
+export interface BatchInventoryMovementInput {
+  referenceId?: string;
+  note?: string;
+  items: BatchInventoryMovementItemInput[];
 }
 
 interface InventoryDatabaseRow {
@@ -272,119 +297,280 @@ export class InventoryStoreService {
     createdBy: string,
     scope: BranchScope,
   ) {
+    return this.database.transaction(async (client) =>
+      this.applyStockTransactionWithClient(
+        client,
+        id,
+        type,
+        input,
+        createdBy,
+        scope,
+      ),
+    );
+  }
+
+  async executeBatchTransactions(
+    batch: BatchInventoryMovementInput,
+    createdBy: string,
+    scope: BranchScope,
+  ) {
     return this.database.transaction(async (client) => {
-      const itemResult = await client.query<InventoryDatabaseRow>(
+      const createdByKey = new Map<string, InventoryItem>();
+      const existingResult = await client.query<InventoryDatabaseRow>(
         `SELECT id, branch_id AS "branchId", name, unit, purchase_unit AS "purchaseUnit",
                 conversion_rate AS "conversionRate", quantity, min_quantity AS "minQuantity",
                 cost_price AS "costPrice", updated_at AS "updatedAt"
-         FROM inventory WHERE id = $1 AND branch_id = $2 FOR UPDATE`,
-        [id, scope.branchId],
+         FROM inventory WHERE branch_id = $1`,
+        [scope.branchId],
       );
-      const item = itemResult.rows[0];
-      if (!item) throw new NotFoundException('Không tìm thấy nguyên liệu');
-
-      const baseUnit = item.unit.trim();
-      const purchaseUnit = (item.purchaseUnit ?? item.unit).trim();
-      const defaultUnit = type === 'OUT' ? baseUnit : purchaseUnit;
-      const inputUnit = input.inputUnit?.trim() || defaultUnit;
-      let conversionRate: number;
-      if (inputUnit === baseUnit) {
-        conversionRate = 1;
-      } else if (inputUnit === purchaseUnit) {
-        conversionRate = Number(item.conversionRate ?? 1);
-      } else {
-        throw new BadRequestException(
-          `inputUnit không hợp lệ (chấp nhận "${baseUnit}" hoặc "${purchaseUnit}")`,
-        );
-      }
-      if (!Number.isFinite(conversionRate) || conversionRate <= 0) {
-        throw new BadRequestException('Tỷ lệ quy đổi đơn vị không hợp lệ');
+      for (const row of existingResult.rows) {
+        createdByKey.set(removeDiacritics(row.name), normalizeInventory(row));
       }
 
-      const stockQuantity = roundQuantity(input.quantity * conversionRate);
-      const currentQuantity = Number(item.quantity);
-      if (type === 'OUT' && currentQuantity < stockQuantity) {
-        throw new BadRequestException(
-          `Không đủ tồn kho "${item.name}": yêu cầu xuất ${input.quantity} ${inputUnit} (= ${stockQuantity} ${baseUnit}), hiện còn ${currentQuantity} ${baseUnit}`,
-        );
+      const resolvedItems: Array<{
+        inventoryItemId: string;
+        type: 'IN' | 'OUT';
+        movement: InventoryMovementInput;
+      }> = [];
+      let createdItemsCount = 0;
+
+      for (const entry of batch.items) {
+        let targetId = entry.inventoryItemId?.trim() || '';
+        if (!targetId && entry.createIfMissing) {
+          const cleanName = entry.createIfMissing.name.trim();
+          const cleanUnit = entry.createIfMissing.unit.trim() || 'kg';
+          const lookupKey = removeDiacritics(cleanName);
+          const alreadyExists = createdByKey.get(lookupKey);
+          if (alreadyExists) {
+            targetId = alreadyExists.id;
+          } else {
+            const newId = randomUUID();
+            const inserted = await client.query<InventoryDatabaseRow>(
+              `INSERT INTO inventory (
+                 id, branch_id, name, unit, purchase_unit, conversion_rate,
+                 quantity, min_quantity, cost_price, updated_at
+               )
+               VALUES ($1, $2, $3, $4, $5, 1, 0, $6, $7, NOW())
+               RETURNING id, branch_id AS "branchId", name, unit, purchase_unit AS "purchaseUnit",
+                         conversion_rate AS "conversionRate", quantity, min_quantity AS "minQuantity",
+                         cost_price AS "costPrice", updated_at AS "updatedAt"`,
+              [
+                newId,
+                scope.branchId,
+                cleanName,
+                cleanUnit,
+                cleanUnit,
+                Number(entry.createIfMissing.minQuantity ?? 0),
+                Number(entry.createIfMissing.costPrice ?? 0),
+              ],
+            );
+            const normalizedNew = normalizeInventory(inserted.rows[0]);
+            createdByKey.set(lookupKey, normalizedNew);
+            targetId = normalizedNew.id;
+            createdItemsCount += 1;
+          }
+        }
+
+        if (!targetId) {
+          throw new BadRequestException(
+            'Mỗi dòng giao dịch phải chọn nguyên liệu hoặc bật tự tạo nguyên liệu mới',
+          );
+        }
+
+        resolvedItems.push({
+          inventoryItemId: targetId,
+          type: entry.type,
+          movement: {
+            quantity: entry.quantity,
+            ...(entry.inputUnit ? { inputUnit: entry.inputUnit } : {}),
+            ...(entry.unitCost !== undefined
+              ? { unitCost: entry.unitCost }
+              : {}),
+            ...(entry.totalCost !== undefined
+              ? { totalCost: entry.totalCost }
+              : {}),
+            ...((entry.referenceId ?? batch.referenceId)
+              ? { referenceId: entry.referenceId ?? batch.referenceId }
+              : {}),
+            ...((entry.note ?? batch.note)
+              ? { note: entry.note ?? batch.note }
+              : {}),
+          },
+        });
       }
 
-      const normalizedInput = {
-        ...input,
-        ...(input.unitCost === undefined
-          ? {}
-          : { unitCost: roundMoney(input.unitCost) }),
-      };
-      const totalCost = resolveTotalCost(normalizedInput);
-      const unitCost =
-        totalCost === null
-          ? null
-          : (normalizedInput.unitCost ??
-            roundMoney(totalCost / input.quantity));
-      const delta = type === 'IN' ? stockQuantity : -stockQuantity;
-      const updatedResult = await client.query<InventoryDatabaseRow>(
-        `UPDATE inventory
-         SET quantity = quantity + $2::numeric,
-             cost_price = CASE
-               WHEN $3::numeric IS NOT NULL AND $2::numeric > 0
-                    AND quantity + $2::numeric > 0
-               THEN ((quantity * cost_price) + $3::numeric)
-                    / (quantity + $2::numeric)
-               ELSE cost_price
-             END,
-             updated_at = NOW()
-         WHERE id = $1 AND branch_id = $4 AND ($2::numeric >= 0 OR quantity + $2::numeric >= 0)
-         RETURNING id, branch_id AS "branchId", name, unit, purchase_unit AS "purchaseUnit",
-                   conversion_rate AS "conversionRate", quantity, min_quantity AS "minQuantity",
-                   cost_price AS "costPrice", updated_at AS "updatedAt"`,
-        [id, delta, type === 'IN' ? totalCost : null, scope.branchId],
-      );
-      const updatedItem = updatedResult.rows[0];
-      if (!updatedItem) {
-        throw new BadRequestException(
-          `Không đủ tồn kho "${item.name}" để thực hiện giao dịch`,
-        );
-      }
-      const transactionResult = await client.query<InventoryTransactionRow>(
-        `INSERT INTO inventory_transactions (
-           id, branch_id, inventory_item_id, type, quantity, unit_cost, total_cost,
-           input_unit, conversion_rate, reference_id, note, created_by
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-         RETURNING id, branch_id AS "branchId", inventory_item_id AS "inventoryItemId", type,
-                   quantity::float8 AS quantity, unit_cost::float8 AS "unitCost",
-                   total_cost::float8 AS "totalCost", input_unit AS "inputUnit",
-                   conversion_rate::float8 AS "conversionRate",
-                   reference_id AS "referenceId", note, created_by AS "createdBy",
-                   created_at AS "createdAt"`,
-        [
-          randomUUID(),
-          scope.branchId,
-          id,
-          type,
-          input.quantity,
-          unitCost,
-          type === 'IN' ? totalCost : null,
-          inputUnit,
-          conversionRate,
-          input.referenceId ?? null,
-          input.note ?? null,
+      // Execute IN (nhập kho) before OUT (xuất kho) so same-day restocks cover same-day usage
+      const ordered = [
+        ...resolvedItems.filter((item) => item.type === 'IN'),
+        ...resolvedItems.filter((item) => item.type === 'OUT'),
+      ];
+
+      const results: Array<
+        Awaited<
+          ReturnType<InventoryStoreService['applyStockTransactionWithClient']>
+        >
+      > = [];
+      for (const op of ordered) {
+        const res = await this.applyStockTransactionWithClient(
+          client,
+          op.inventoryItemId,
+          op.type,
+          op.movement,
           createdBy,
-        ],
-      );
+          scope,
+        );
+        results.push(res);
+      }
 
       return {
-        inventory: normalizeInventory(updatedItem),
-        transaction: mapTransaction({
-          ...transactionResult.rows[0],
-          inventoryItem: {
-            id: updatedItem.id,
-            name: updatedItem.name,
-            unit: updatedItem.unit,
-          },
-        }),
+        branchId: scope.branchId,
+        processedCount: results.length,
+        createdItemsCount,
+        results,
       };
     });
+  }
+
+  private async applyStockTransactionWithClient(
+    client: PoolClient,
+    id: string,
+    type: 'IN' | 'OUT',
+    input: InventoryMovementInput,
+    createdBy: string,
+    scope: BranchScope,
+  ) {
+    const itemResult = await client.query<InventoryDatabaseRow>(
+      `SELECT id, branch_id AS "branchId", name, unit, purchase_unit AS "purchaseUnit",
+              conversion_rate AS "conversionRate", quantity, min_quantity AS "minQuantity",
+              cost_price AS "costPrice", updated_at AS "updatedAt"
+       FROM inventory WHERE id = $1 AND branch_id = $2 FOR UPDATE`,
+      [id, scope.branchId],
+    );
+    const item = itemResult.rows[0];
+    if (!item) throw new NotFoundException('Không tìm thấy nguyên liệu');
+
+    const baseUnit = item.unit.trim();
+    const purchaseUnit = (item.purchaseUnit ?? item.unit).trim();
+    const defaultUnit = type === 'OUT' ? baseUnit : purchaseUnit;
+    const rawRequestedUnit = input.inputUnit?.trim() || defaultUnit;
+
+    let effectiveInputQuantity = input.quantity;
+    let inputUnit = rawRequestedUnit;
+    let conversionRate: number;
+
+    if (inputUnit === baseUnit) {
+      conversionRate = 1;
+    } else if (inputUnit === purchaseUnit) {
+      conversionRate = Number(item.conversionRate ?? 1);
+    } else if (
+      inputUnit.toLowerCase() === 'kg' &&
+      baseUnit.toLowerCase() === 'g'
+    ) {
+      effectiveInputQuantity = roundQuantity(input.quantity * 1000);
+      inputUnit = baseUnit;
+      conversionRate = 1;
+    } else if (
+      inputUnit.toLowerCase() === 'g' &&
+      baseUnit.toLowerCase() === 'kg'
+    ) {
+      effectiveInputQuantity = roundQuantity(input.quantity / 1000);
+      inputUnit = baseUnit;
+      conversionRate = 1;
+    } else {
+      throw new BadRequestException(
+        `Đơn vị "${inputUnit}" không khớp với nguyên liệu "${item.name}" (chấp nhận "${baseUnit}"${purchaseUnit !== baseUnit ? ` hoặc "${purchaseUnit}"` : ''})`,
+      );
+    }
+    if (!Number.isFinite(conversionRate) || conversionRate <= 0) {
+      throw new BadRequestException('Tỷ lệ quy đổi đơn vị không hợp lệ');
+    }
+
+    const stockQuantity = roundQuantity(
+      effectiveInputQuantity * conversionRate,
+    );
+    const currentQuantity = Number(item.quantity);
+    if (type === 'OUT' && currentQuantity < stockQuantity) {
+      throw new BadRequestException(
+        `Không đủ tồn kho "${item.name}": yêu cầu xuất ${effectiveInputQuantity} ${inputUnit} (= ${stockQuantity} ${baseUnit}), hiện còn ${currentQuantity} ${baseUnit}`,
+      );
+    }
+
+    const normalizedInput = {
+      ...input,
+      quantity: effectiveInputQuantity,
+      ...(input.unitCost === undefined
+        ? {}
+        : { unitCost: roundMoney(input.unitCost) }),
+    };
+    const totalCost = resolveTotalCost(normalizedInput);
+    const unitCost =
+      totalCost === null
+        ? null
+        : (normalizedInput.unitCost ??
+          roundMoney(totalCost / effectiveInputQuantity));
+    const delta = type === 'IN' ? stockQuantity : -stockQuantity;
+    const updatedResult = await client.query<InventoryDatabaseRow>(
+      `UPDATE inventory
+       SET quantity = quantity + $2::numeric,
+           cost_price = CASE
+             WHEN $3::numeric IS NOT NULL AND $2::numeric > 0
+                  AND quantity + $2::numeric > 0
+             THEN ((quantity * cost_price) + $3::numeric)
+                  / (quantity + $2::numeric)
+             ELSE cost_price
+           END,
+           updated_at = NOW()
+       WHERE id = $1 AND branch_id = $4 AND ($2::numeric >= 0 OR quantity + $2::numeric >= 0)
+       RETURNING id, branch_id AS "branchId", name, unit, purchase_unit AS "purchaseUnit",
+                 conversion_rate AS "conversionRate", quantity, min_quantity AS "minQuantity",
+                 cost_price AS "costPrice", updated_at AS "updatedAt"`,
+      [id, delta, type === 'IN' ? totalCost : null, scope.branchId],
+    );
+    const updatedItem = updatedResult.rows[0];
+    if (!updatedItem) {
+      throw new BadRequestException(
+        `Không đủ tồn kho "${item.name}" để thực hiện giao dịch`,
+      );
+    }
+    const transactionResult = await client.query<InventoryTransactionRow>(
+      `INSERT INTO inventory_transactions (
+         id, branch_id, inventory_item_id, type, quantity, unit_cost, total_cost,
+         input_unit, conversion_rate, reference_id, note, created_by
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       RETURNING id, branch_id AS "branchId", inventory_item_id AS "inventoryItemId", type,
+                 quantity::float8 AS quantity, unit_cost::float8 AS "unitCost",
+                 total_cost::float8 AS "totalCost", input_unit AS "inputUnit",
+                 conversion_rate::float8 AS "conversionRate",
+                 reference_id AS "referenceId", note, created_by AS "createdBy",
+                 created_at AS "createdAt"`,
+      [
+        randomUUID(),
+        scope.branchId,
+        id,
+        type,
+        effectiveInputQuantity,
+        unitCost,
+        type === 'IN' ? totalCost : null,
+        inputUnit,
+        conversionRate,
+        input.referenceId ?? null,
+        input.note ?? null,
+        createdBy,
+      ],
+    );
+
+    return {
+      inventory: normalizeInventory(updatedItem),
+      transaction: mapTransaction({
+        ...transactionResult.rows[0],
+        inventoryItem: {
+          id: updatedItem.id,
+          name: updatedItem.name,
+          unit: updatedItem.unit,
+        },
+      }),
+    };
   }
 
   async listTransactions(

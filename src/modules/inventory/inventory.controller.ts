@@ -8,8 +8,12 @@ import {
   Post,
   Query,
   Req,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { memoryStorage } from 'multer';
 import {
   type AuthenticatedRequest,
   BranchContextService,
@@ -17,11 +21,26 @@ import {
 } from '../../shared/branch-context';
 import { AuthGuard, Roles } from '../auth/auth.guard';
 import {
+  parseInventoryChatText,
+  parseInventoryImageWithGemini,
+} from './inventory-ai.parser';
+import {
+  BatchInventoryMovementInput,
+  BatchInventoryMovementItemInput,
   InventoryInput,
   InventoryMovementInput,
   InventoryStoreService,
   InventoryTransactionFilters,
 } from './inventory.service';
+
+const ALLOWED_AI_IMAGE_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
+const MAX_AI_IMAGE_SIZE_BYTES = 5 * 1024 * 1024;
 
 @Controller('inventory')
 @UseGuards(AuthGuard)
@@ -82,6 +101,77 @@ export class InventoryController {
     const scope = await this.branchContext.resolveScope(request, branchId);
     return this.store.listTransactions(
       validateTransactionFilters({ inventoryItemId, type, from, to }),
+      scope,
+    );
+  }
+
+  @Post('ai-parse')
+  @Roles('ADMIN', 'MANAGER')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: memoryStorage(),
+      limits: { fileSize: MAX_AI_IMAGE_SIZE_BYTES },
+      fileFilter: (_request, file, callback) => {
+        if (!ALLOWED_AI_IMAGE_MIME_TYPES.has(file.mimetype.toLowerCase())) {
+          callback(
+            new BadRequestException(
+              'Chỉ chấp nhận file ảnh JPEG, PNG, WEBP hoặc GIF',
+            ),
+            false,
+          );
+          return;
+        }
+        callback(null, true);
+      },
+    }),
+  )
+  async aiParse(
+    @Req() request: AuthenticatedRequest,
+    @UploadedFile() file?: Express.Multer.File,
+    @Body() body: { text?: string; geminiApiKey?: string } = {},
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = await this.branchContext.resolveScope(request, branchId);
+    const inventory = await this.store.listInventory(scope);
+    const apiKey =
+      body?.geminiApiKey?.trim() || process.env.GEMINI_API_KEY?.trim() || '';
+
+    if (file?.buffer && apiKey) {
+      return parseInventoryImageWithGemini(
+        file.buffer,
+        file.mimetype,
+        inventory,
+        apiKey,
+      );
+    }
+
+    const rawText = typeof body?.text === 'string' ? body.text : '';
+    if (!rawText.trim()) {
+      if (file?.buffer && !apiKey) {
+        throw new BadRequestException(
+          'Máy chủ chưa cấu hình GEMINI_API_KEY; vui lòng gửi kèm văn bản OCR hoặc nhập khóa Gemini AI',
+        );
+      }
+      throw new BadRequestException(
+        'Vui lòng tải ảnh hoặc nhập nội dung tin nhắn xuất nhập kho',
+      );
+    }
+
+    return parseInventoryChatText(rawText, inventory);
+  }
+
+  @Post('batch-transactions')
+  @Roles('ADMIN', 'MANAGER')
+  async batchTransactions(
+    @Req() request: AuthenticatedRequest,
+    @Body() body: Record<string, unknown> = {},
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = await this.branchContext.resolveScope(request, branchId);
+    const validated = validateBatchMovement(body ?? {});
+    return this.store.executeBatchTransactions(
+      validated,
+      request.user.id,
       scope,
     );
   }
@@ -226,6 +316,79 @@ function validateStockMovement(
     ...(totalCost === undefined ? {} : { totalCost }),
     ...(referenceId === undefined ? {} : { referenceId }),
     ...(note === undefined ? {} : { note }),
+  };
+}
+
+function validateBatchMovement(
+  body: Record<string, unknown>,
+): BatchInventoryMovementInput {
+  if (!Array.isArray(body.items) || body.items.length === 0) {
+    throw new BadRequestException('Danh sách giao dịch không được để trống');
+  }
+  if (body.items.length > 100) {
+    throw new BadRequestException(
+      'Tối đa 100 dòng giao dịch trong một lần thực hiện',
+    );
+  }
+
+  const referenceId = optionalText(body, 'referenceId');
+  const note = optionalText(body, 'note');
+
+  const items: BatchInventoryMovementItemInput[] = body.items.map(
+    (rawItem, index) => {
+      if (!rawItem || typeof rawItem !== 'object') {
+        throw new BadRequestException(`Dòng ${index + 1} không hợp lệ`);
+      }
+      const row = rawItem as Record<string, unknown>;
+      const type = row.type;
+      if (type !== 'IN' && type !== 'OUT') {
+        throw new BadRequestException(
+          `Dòng ${index + 1}: type phải là IN hoặc OUT`,
+        );
+      }
+
+      const movement = validateStockMovement(row, type === 'IN');
+      const inventoryItemId = optionalText(row, 'inventoryItemId');
+
+      let createIfMissing: BatchInventoryMovementItemInput['createIfMissing'];
+      if (row.createIfMissing && typeof row.createIfMissing === 'object') {
+        const rawCreate = row.createIfMissing as Record<string, unknown>;
+        const createName = optionalText(rawCreate, 'name');
+        const createUnit = optionalText(rawCreate, 'unit');
+        if (!createName || !createUnit) {
+          throw new BadRequestException(
+            `Dòng ${index + 1}: thông tin tạo nguyên liệu mới cần tên và đơn vị`,
+          );
+        }
+        const minQuantity = optionalNonNegativeNumber(rawCreate, 'minQuantity');
+        const costPrice = optionalNonNegativeNumber(rawCreate, 'costPrice');
+        createIfMissing = {
+          name: createName,
+          unit: createUnit,
+          ...(minQuantity === undefined ? {} : { minQuantity }),
+          ...(costPrice === undefined ? {} : { costPrice }),
+        };
+      }
+
+      if (!inventoryItemId && !createIfMissing) {
+        throw new BadRequestException(
+          `Dòng ${index + 1}: cần chọn nguyên liệu trong kho hoặc bật tự tạo nguyên liệu mới`,
+        );
+      }
+
+      return {
+        ...(inventoryItemId ? { inventoryItemId } : {}),
+        ...(createIfMissing ? { createIfMissing } : {}),
+        type,
+        ...movement,
+      };
+    },
+  );
+
+  return {
+    ...(referenceId ? { referenceId } : {}),
+    ...(note ? { note } : {}),
+    items,
   };
 }
 
