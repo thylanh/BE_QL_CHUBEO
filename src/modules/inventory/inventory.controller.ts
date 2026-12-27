@@ -5,6 +5,7 @@ import {
   Delete,
   Get,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -199,6 +200,24 @@ export class InventoryController {
   ) {
     const scope = await this.branchContext.resolveScope(request, branchId);
     const item = await this.store.getInventoryItem(id, scope);
+    if (!item) throw new BadRequestException('Không tìm thấy nguyên liệu');
+    return { ...item, lowStock: item.quantity <= item.minQuantity };
+  }
+
+  @Patch(':id')
+  @Roles('ADMIN', 'MANAGER')
+  async update(
+    @Param('id') id: string,
+    @Body() body: Partial<InventoryInput> = {},
+    @Req() request: AuthenticatedRequest,
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = await this.branchContext.resolveScope(request, branchId);
+    const item = await this.store.updateInventoryItem(
+      id,
+      validateInventoryInput(body, true),
+      scope,
+    );
     if (!item) throw new BadRequestException('Không tìm thấy nguyên liệu');
     return { ...item, lowStock: item.quantity <= item.minQuantity };
   }
@@ -427,11 +446,17 @@ function validateInventoryInput(
   if (name !== undefined && !name)
     throw new BadRequestException('Tên nguyên liệu không được để trống');
 
-  const unit = body.unit?.trim();
-  if (!partial && !unit)
-    throw new BadRequestException('Đơn vị tính là bắt buộc');
-  if (unit !== undefined && !unit)
-    throw new BadRequestException('Đơn vị tính không được để trống');
+  const rawUnit = body.unit?.trim();
+  const rawPurchaseUnit = body.purchaseUnit?.trim();
+  if (!partial && !rawUnit && !rawPurchaseUnit)
+    throw new BadRequestException('Đơn vị mua là bắt buộc');
+  if (body.unit !== undefined && !rawUnit)
+    throw new BadRequestException('Đơn vị không được để trống');
+  if (body.purchaseUnit !== undefined && !rawPurchaseUnit)
+    throw new BadRequestException('Đơn vị mua vào không được để trống');
+
+  const purchaseUnit = rawPurchaseUnit ?? (partial ? undefined : rawUnit);
+  const unit = rawUnit ?? (partial ? undefined : purchaseUnit);
 
   const quantity =
     body.quantity === undefined ? undefined : Number(body.quantity);
@@ -451,10 +476,6 @@ function validateInventoryInput(
   if (costPrice !== undefined && (!Number.isFinite(costPrice) || costPrice < 0))
     throw new BadRequestException('Giá vốn phải là số không âm');
 
-  const purchaseUnit = body.purchaseUnit?.trim();
-  if (purchaseUnit !== undefined && !purchaseUnit)
-    throw new BadRequestException('Đơn vị mua vào không được để trống');
-
   const conversionRate =
     body.conversionRate === undefined ? undefined : Number(body.conversionRate);
   if (
@@ -462,15 +483,6 @@ function validateInventoryInput(
     (!Number.isFinite(conversionRate) || conversionRate <= 0)
   )
     throw new BadRequestException('Tỷ lệ quy đổi phải là số lớn hơn 0');
-
-  if (
-    (purchaseUnit === undefined && conversionRate !== undefined) ||
-    (purchaseUnit !== undefined && conversionRate === undefined)
-  ) {
-    throw new BadRequestException(
-      'purchaseUnit và conversionRate phải được nhập cùng nhau',
-    );
-  }
 
   return {
     ...body,

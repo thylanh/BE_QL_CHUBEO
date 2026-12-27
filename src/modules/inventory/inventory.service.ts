@@ -234,19 +234,80 @@ export class InventoryStoreService {
   async createInventoryItem(input: InventoryInput, scope: BranchScope) {
     const id = randomUUID();
     const purchaseUnit = input.purchaseUnit?.trim() || input.unit.trim();
-    const conversionRate = Number(input.conversionRate ?? 1);
+    const unit = input.unit?.trim() || purchaseUnit;
+    const conversionRate =
+      purchaseUnit === unit ? 1 : Number(input.conversionRate ?? 1);
     const result = await this.database.query<InventoryItem>(
       'INSERT INTO inventory (id, branch_id, name, unit, purchase_unit, conversion_rate, quantity, min_quantity, cost_price, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW()) RETURNING id, branch_id AS "branchId", name, unit, purchase_unit AS "purchaseUnit", conversion_rate AS "conversionRate", quantity, min_quantity AS "minQuantity", cost_price AS "costPrice", updated_at AS "updatedAt"',
       [
         id,
         scope.branchId,
         input.name,
-        input.unit,
+        unit,
         purchaseUnit,
         conversionRate,
         Number(input.quantity ?? 0),
         Number(input.minQuantity ?? 0),
         Number(input.costPrice ?? 0),
+      ],
+    );
+    return result.rows[0] && normalizeInventory(result.rows[0]);
+  }
+
+  async updateInventoryItem(
+    id: string,
+    input: Partial<InventoryInput>,
+    scope: BranchScope,
+  ) {
+    const current = await this.getInventoryItem(id, scope);
+    if (!current) return undefined;
+
+    const name = input.name?.trim() ?? current.name;
+    const purchaseUnit =
+      input.purchaseUnit?.trim() ||
+      (input.purchaseUnit === undefined
+        ? current.purchaseUnit || current.unit
+        : input.unit?.trim() || current.unit);
+    const unit = input.unit?.trim() ?? current.unit ?? purchaseUnit;
+    const conversionRate =
+      purchaseUnit === unit
+        ? 1
+        : Number(input.conversionRate ?? current.conversionRate ?? 1);
+    const quantity =
+      input.quantity === undefined ? current.quantity : Number(input.quantity);
+    const minQuantity =
+      input.minQuantity === undefined
+        ? current.minQuantity
+        : Number(input.minQuantity);
+    const costPrice =
+      input.costPrice === undefined
+        ? current.costPrice
+        : Number(input.costPrice);
+
+    const result = await this.database.query<InventoryItem>(
+      `UPDATE inventory
+       SET name = $3,
+           unit = $4,
+           purchase_unit = $5,
+           conversion_rate = $6,
+           quantity = $7,
+           min_quantity = $8,
+           cost_price = $9,
+           updated_at = NOW()
+       WHERE id = $1 AND branch_id = $2
+       RETURNING id, branch_id AS "branchId", name, unit, purchase_unit AS "purchaseUnit",
+                 conversion_rate AS "conversionRate", quantity, min_quantity AS "minQuantity",
+                 cost_price AS "costPrice", updated_at AS "updatedAt"`,
+      [
+        id,
+        scope.branchId,
+        name,
+        unit,
+        purchaseUnit,
+        conversionRate,
+        quantity,
+        minQuantity,
+        costPrice,
       ],
     );
     return result.rows[0] && normalizeInventory(result.rows[0]);
@@ -449,49 +510,58 @@ export class InventoryStoreService {
     const item = itemResult.rows[0];
     if (!item) throw new NotFoundException('Không tìm thấy nguyên liệu');
 
-    const baseUnit = item.unit.trim();
     const purchaseUnit = (item.purchaseUnit ?? item.unit).trim();
-    const defaultUnit = type === 'OUT' ? baseUnit : purchaseUnit;
-    const rawRequestedUnit = input.inputUnit?.trim() || defaultUnit;
+    const baseUnit = (item.unit ?? purchaseUnit).trim();
+    const itemConvRate = Number(item.conversionRate ?? 1);
+    const rawRequestedUnit = input.inputUnit?.trim() || purchaseUnit;
 
-    let effectiveInputQuantity = input.quantity;
-    let inputUnit = rawRequestedUnit;
-    let conversionRate: number;
+    const effectiveInputQuantity = input.quantity;
+    const inputUnit = rawRequestedUnit;
+    let purchaseFactor: number;
 
-    if (inputUnit === baseUnit) {
-      conversionRate = 1;
-    } else if (inputUnit === purchaseUnit) {
-      conversionRate = Number(item.conversionRate ?? 1);
-    } else if (
-      inputUnit.toLowerCase() === 'kg' &&
-      baseUnit.toLowerCase() === 'g'
-    ) {
-      effectiveInputQuantity = roundQuantity(input.quantity * 1000);
-      inputUnit = baseUnit;
-      conversionRate = 1;
+    if (inputUnit === purchaseUnit) {
+      purchaseFactor = 1;
+    } else if (inputUnit === baseUnit) {
+      if (!Number.isFinite(itemConvRate) || itemConvRate <= 0) {
+        throw new BadRequestException('Tỷ lệ quy đổi đơn vị không hợp lệ');
+      }
+      purchaseFactor = 1 / itemConvRate;
     } else if (
       inputUnit.toLowerCase() === 'g' &&
-      baseUnit.toLowerCase() === 'kg'
+      purchaseUnit.toLowerCase() === 'kg'
     ) {
-      effectiveInputQuantity = roundQuantity(input.quantity / 1000);
-      inputUnit = baseUnit;
-      conversionRate = 1;
+      purchaseFactor = 0.001;
+    } else if (
+      inputUnit.toLowerCase() === 'kg' &&
+      purchaseUnit.toLowerCase() === 'g'
+    ) {
+      purchaseFactor = 1000;
+    } else if (
+      inputUnit.toLowerCase() === 'ml' &&
+      (purchaseUnit.toLowerCase() === 'lít' ||
+        purchaseUnit.toLowerCase() === 'lit')
+    ) {
+      purchaseFactor = 0.001;
+    } else if (
+      (inputUnit.toLowerCase() === 'lít' ||
+        inputUnit.toLowerCase() === 'lit') &&
+      purchaseUnit.toLowerCase() === 'ml'
+    ) {
+      purchaseFactor = 1000;
     } else {
       throw new BadRequestException(
-        `Đơn vị "${inputUnit}" không khớp với nguyên liệu "${item.name}" (chấp nhận "${baseUnit}"${purchaseUnit !== baseUnit ? ` hoặc "${purchaseUnit}"` : ''})`,
+        `Đơn vị "${inputUnit}" không khớp với nguyên liệu "${item.name}" (chấp nhận "${purchaseUnit}"${baseUnit !== purchaseUnit ? ` hoặc "${baseUnit}"` : ''})`,
       );
     }
-    if (!Number.isFinite(conversionRate) || conversionRate <= 0) {
-      throw new BadRequestException('Tỷ lệ quy đổi đơn vị không hợp lệ');
-    }
 
-    const stockQuantity = roundQuantity(
-      effectiveInputQuantity * conversionRate,
+    // Tồn kho, tồn tối thiểu và đơn giá nhập đều lưu theo đơn vị mua (purchaseUnit)
+    const purchaseQuantity = roundQuantity(
+      effectiveInputQuantity * purchaseFactor,
     );
     const currentQuantity = Number(item.quantity);
-    if (type === 'OUT' && currentQuantity < stockQuantity) {
+    if (type === 'OUT' && currentQuantity < purchaseQuantity) {
       throw new BadRequestException(
-        `Không đủ tồn kho "${item.name}": yêu cầu xuất ${effectiveInputQuantity} ${inputUnit} (= ${stockQuantity} ${baseUnit}), hiện còn ${currentQuantity} ${baseUnit}`,
+        `Không đủ tồn kho "${item.name}": yêu cầu xuất ${effectiveInputQuantity} ${inputUnit} (= ${purchaseQuantity} ${purchaseUnit}), hiện còn ${currentQuantity} ${purchaseUnit}`,
       );
     }
 
@@ -508,7 +578,7 @@ export class InventoryStoreService {
         ? null
         : (normalizedInput.unitCost ??
           roundMoney(totalCost / effectiveInputQuantity));
-    const delta = type === 'IN' ? stockQuantity : -stockQuantity;
+    const delta = type === 'IN' ? purchaseQuantity : -purchaseQuantity;
     const updatedResult = await client.query<InventoryDatabaseRow>(
       `UPDATE inventory
        SET quantity = quantity + $2::numeric,
@@ -553,7 +623,7 @@ export class InventoryStoreService {
         unitCost,
         type === 'IN' ? totalCost : null,
         inputUnit,
-        conversionRate,
+        purchaseFactor,
         input.referenceId ?? null,
         input.note ?? null,
         createdBy,
@@ -567,7 +637,7 @@ export class InventoryStoreService {
         inventoryItem: {
           id: updatedItem.id,
           name: updatedItem.name,
-          unit: updatedItem.unit,
+          unit: updatedItem.purchaseUnit ?? updatedItem.unit,
         },
       }),
     };
@@ -609,7 +679,8 @@ export class InventoryStoreService {
     validateDateRange(filters.from, filters.to);
     const summary = await this.getTransactionSummary(filters, scope);
     const items = await this.database.query<InventoryTransactionItemSummaryRow>(
-      `SELECT t.inventory_item_id AS "inventoryItemId", i.name, i.unit,
+      `SELECT t.inventory_item_id AS "inventoryItemId", i.name,
+              COALESCE(NULLIF(TRIM(i.purchase_unit), ''), i.unit) AS unit,
               COUNT(*) FILTER (WHERE t.type = 'IN')::int AS "transactionCount",
               COALESCE(SUM(t.quantity * t.conversion_rate)
                 FILTER (WHERE t.type = 'IN'), 0)::float8 AS quantity,
@@ -624,7 +695,7 @@ export class InventoryStoreService {
          AND ($3::text IS NULL OR t.type = $3)
          AND ($4::date IS NULL OR t.created_at >= $4::date)
          AND ($5::date IS NULL OR t.created_at < ($5::date + INTERVAL '1 day'))
-       GROUP BY t.inventory_item_id, i.name, i.unit
+       GROUP BY t.inventory_item_id, i.name, COALESCE(NULLIF(TRIM(i.purchase_unit), ''), i.unit)
        HAVING COUNT(*) FILTER (WHERE t.type IN ('IN', 'OUT')) > 0
        ORDER BY quantity DESC, i.name`,
       [
@@ -698,7 +769,7 @@ const transactionSelect = `
          t.conversion_rate::float8 AS "conversionRate",
          t.reference_id AS "referenceId", t.note, t.created_by AS "createdBy",
          t.created_at AS "createdAt",
-         json_build_object('id', i.id, 'name', i.name, 'unit', i.unit) AS "inventoryItem"
+         json_build_object('id', i.id, 'name', i.name, 'unit', COALESCE(NULLIF(TRIM(i.purchase_unit), ''), i.unit)) AS "inventoryItem"
   FROM inventory_transactions t
   JOIN inventory i ON i.id = t.inventory_item_id`;
 

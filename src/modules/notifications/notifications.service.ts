@@ -128,7 +128,8 @@ export class NotificationsService {
       minQuantity: number | string;
       updatedAt: Date | string;
     }>(
-      `SELECT id, name, unit,
+      `SELECT id, name,
+              COALESCE(NULLIF(TRIM(purchase_unit), ''), unit) AS unit,
               quantity::float8 AS quantity,
               min_quantity::float8 AS "minQuantity",
               updated_at AS "updatedAt"

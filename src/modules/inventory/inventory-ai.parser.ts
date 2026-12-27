@@ -422,39 +422,38 @@ export function matchInventoryItem(
     };
   }
 
-  const baseUnit = bestItem.unit.trim();
   const purchaseUnit = (bestItem.purchaseUnit || bestItem.unit).trim();
-  const normBase = normalizeUnit(baseUnit);
+  const baseUnit = (bestItem.unit || purchaseUnit).trim();
   const normPurchase = normalizeUnit(purchaseUnit);
+  const normBase = normalizeUnit(baseUnit);
   const normRaw = normalizeUnit(clause.rawUnit);
 
   let resolvedQuantity = clause.quantity;
-  let resolvedUnit =
-    clause.type === 'OUT' ? baseUnit : purchaseUnit || baseUnit;
+  let resolvedUnit = purchaseUnit;
   let convertedHint: string | undefined;
 
   if (!normRaw) {
-    resolvedUnit = clause.type === 'OUT' ? baseUnit : purchaseUnit || baseUnit;
-  } else if (normRaw === normBase) {
-    resolvedUnit = baseUnit;
+    resolvedUnit = purchaseUnit;
   } else if (normRaw === normPurchase) {
     resolvedUnit = purchaseUnit;
-  } else if (normRaw === 'kg' && normBase === 'g') {
+  } else if (normRaw === normBase) {
+    resolvedUnit = baseUnit;
+  } else if (normRaw === 'kg' && normPurchase === 'g') {
     resolvedQuantity = Math.round(clause.quantity * 1000 * 1000) / 1000;
-    resolvedUnit = baseUnit;
-    convertedHint = `${clause.quantity} kg → ${resolvedQuantity} ${baseUnit}`;
-  } else if (normRaw === 'g' && normBase === 'kg') {
+    resolvedUnit = purchaseUnit;
+    convertedHint = `${clause.quantity} kg → ${resolvedQuantity} ${purchaseUnit}`;
+  } else if (normRaw === 'g' && normPurchase === 'kg') {
     resolvedQuantity = Math.round((clause.quantity / 1000) * 10000) / 10000;
-    resolvedUnit = baseUnit;
-    convertedHint = `${clause.quantity} g → ${resolvedQuantity} ${baseUnit}`;
-  } else if (normRaw === 'lít' && normBase === 'ml') {
+    resolvedUnit = purchaseUnit;
+    convertedHint = `${clause.quantity} g → ${resolvedQuantity} ${purchaseUnit}`;
+  } else if (normRaw === 'lít' && normPurchase === 'ml') {
     resolvedQuantity = Math.round(clause.quantity * 1000 * 1000) / 1000;
-    resolvedUnit = baseUnit;
-    convertedHint = `${clause.quantity} lít → ${resolvedQuantity} ${baseUnit}`;
-  } else if (normRaw === 'ml' && normBase === 'lít') {
+    resolvedUnit = purchaseUnit;
+    convertedHint = `${clause.quantity} lít → ${resolvedQuantity} ${purchaseUnit}`;
+  } else if (normRaw === 'ml' && normPurchase === 'lít') {
     resolvedQuantity = Math.round((clause.quantity / 1000) * 10000) / 10000;
-    resolvedUnit = baseUnit;
-    convertedHint = `${clause.quantity} ml → ${resolvedQuantity} ${baseUnit}`;
+    resolvedUnit = purchaseUnit;
+    convertedHint = `${clause.quantity} ml → ${resolvedQuantity} ${purchaseUnit}`;
   }
 
   return {
