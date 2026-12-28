@@ -155,6 +155,58 @@ export class CashbookService implements OnModuleInit {
 
     return mapRow(result.rows[0]);
   }
+
+  async createBatch(
+    items: Array<{
+      type: CashbookType;
+      category: CashbookCategory;
+      description: string;
+      amount: number;
+      occurredAt?: string;
+      note?: string;
+    }>,
+    createdBy: string,
+    scope: BranchScope,
+  ): Promise<{ createdCount: number; entries: CashbookEntry[] }> {
+    return this.database.transaction(async (client) => {
+      const entries: CashbookEntry[] = [];
+      for (const input of items) {
+        const occurredAt = input.occurredAt
+          ? new Date(input.occurredAt)
+          : new Date();
+        if (Number.isNaN(occurredAt.getTime())) {
+          throw new BadRequestException('occurredAt không hợp lệ');
+        }
+        const result = await client.query<CashbookRow>(
+          `
+            INSERT INTO shop_cashbook_entries (
+              id, branch_id, type, category, description, amount, occurred_at, note, created_by
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            RETURNING id, branch_id AS "branchId", type, category, description,
+                      amount::float8 AS amount, occurred_at AS "occurredAt", note,
+                      created_by AS "createdBy", created_at AS "createdAt"
+          `,
+          [
+            randomUUID(),
+            scope.branchId,
+            input.type,
+            input.category,
+            input.description,
+            input.amount,
+            occurredAt.toISOString(),
+            input.note ?? null,
+            createdBy,
+          ],
+        );
+        entries.push(mapRow(result.rows[0]));
+      }
+      return {
+        createdCount: entries.length,
+        entries,
+      };
+    });
+  }
 }
 
 function mapRow(row: CashbookRow): CashbookEntry {
