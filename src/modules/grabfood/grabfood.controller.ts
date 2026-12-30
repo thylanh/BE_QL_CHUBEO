@@ -115,6 +115,10 @@ export class GrabFoodController {
     @Query('branchId') branchId?: string,
   ) {
     const scope = await this.branchContext.resolveScope(request, branchId);
-    return this.grabfood.simulateIncomingOrder(body ?? {}, scope);
+    return this.grabfood.simulateIncomingOrder(
+      body ?? {},
+      scope,
+      request.user?.id,
+    );
   }
 }

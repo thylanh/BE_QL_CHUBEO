@@ -338,6 +338,7 @@ export class GrabFoodService implements OnModuleInit {
     rawBody: Record<string, unknown>;
     explicitBranchId?: string;
     explicitSource?: ParsedGrabWebhookPayload['source'];
+    actorUserId?: string;
   }) {
     await this.ensureTables();
     const parsed = parseGrabWebhookPayload(
@@ -428,6 +429,7 @@ export class GrabFoodService implements OnModuleInit {
         configRow,
         options.rawBody,
         scope,
+        options.actorUserId,
       );
     } catch (error) {
       await this.database.query(
@@ -447,11 +449,74 @@ export class GrabFoodService implements OnModuleInit {
     }
   }
 
+  private async resolveOrderCreatorUserId(
+    client: PoolClient,
+    branchId: string,
+    actorUserId?: string,
+  ): Promise<string> {
+    if (actorUserId?.trim()) {
+      const direct = await client.query<{ id: string }>(
+        `SELECT id FROM users WHERE id = $1 LIMIT 1`,
+        [actorUserId.trim()],
+      );
+      if (direct.rows[0]?.id) {
+        return direct.rows[0].id;
+      }
+    }
+
+    const fallback = await client.query<{ id: string }>(
+      `SELECT id
+       FROM users
+       ORDER BY
+         CASE
+           WHEN branch_id::text = $1::text AND active = TRUE THEN 0
+           WHEN active = TRUE AND role = 'ADMIN' THEN 1
+           WHEN branch_id::text = $1::text THEN 2
+           WHEN active = TRUE THEN 3
+           ELSE 4
+         END,
+         CASE role
+           WHEN 'MANAGER' THEN 0
+           WHEN 'ADMIN' THEN 1
+           ELSE 2
+         END,
+         created_at ASC
+       LIMIT 1`,
+      [branchId],
+    );
+
+    if (!fallback.rows[0]?.id) {
+      throw new BadRequestException(
+        'Hệ thống chưa có tài khoản nhân sự hợp lệ để gán người nhận đơn GrabFood',
+      );
+    }
+
+    return fallback.rows[0].id;
+  }
+
+  private async resolveUniqueGrabOrderCode(
+    client: PoolClient,
+    preferredCode: string,
+    orderId: string,
+  ): Promise<string> {
+    const baseCode =
+      preferredCode.trim() || `GF-${orderId.slice(0, 4).toUpperCase()}`;
+    const existing = await client.query<{ code: string }>(
+      `SELECT code FROM orders WHERE code = $1 LIMIT 1`,
+      [baseCode],
+    );
+    if (!existing.rows[0]) {
+      return baseCode;
+    }
+    return `${baseCode}-${orderId.replace(/-/g, '').slice(0, 4).toUpperCase()}`;
+  }
+
   private async processParsedGrabOrder(
     parsed: ParsedGrabWebhookPayload,
     config: GrabConfigDbRow,
     rawBody: Record<string, unknown>,
     scope: BranchScope,
+    actorUserId?: string,
   ) {
     const branchId = scope.branchId;
 
@@ -466,9 +531,14 @@ export class GrabFoodService implements OnModuleInit {
          AND external_order_id = $2
          AND status = 'CREATED'
          AND order_id IS NOT NULL
+         AND ($3::boolean = FALSE OR created_at >= NOW() - INTERVAL '18 hours')
        ORDER BY created_at DESC
        LIMIT 1`,
-      [branchId, parsed.externalOrderId],
+      [
+        branchId,
+        parsed.externalOrderId,
+        parsed.source === 'notification_bridge',
+      ],
     );
 
     if (existingLog.rows[0]?.orderId) {
@@ -652,6 +722,16 @@ export class GrabFoodService implements OnModuleInit {
 
         const orderId = randomUUID();
         const initialStatus = config.defaultStatus || 'CONFIRMED';
+        const finalOrderCode = await this.resolveUniqueGrabOrderCode(
+          client,
+          parsed.shortCode,
+          orderId,
+        );
+        const createdByUserId = await this.resolveOrderCreatorUserId(
+          client,
+          branchId,
+          actorUserId,
+        );
         const tableLabel = `GrabFood #${parsed.shortCode}`;
 
         await client.query(
@@ -659,17 +739,18 @@ export class GrabFoodService implements OnModuleInit {
              id, branch_id, code, table_name, order_type, customer_count,
              total, service_fee, status, note, inventory_deducted, created_by, created_at, updated_at
            )
-           VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9, FALSE, 'GrabFood', NOW(), NOW())`,
+           VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9, FALSE, $10, NOW(), NOW())`,
           [
             orderId,
             branchId,
-            parsed.shortCode,
+            finalOrderCode,
             tableLabel,
             parsed.orderType,
             total,
             parsed.serviceFee,
             initialStatus,
             parsed.note ?? `Đơn tự động từ GrabFood (${parsed.shortCode})`,
+            createdByUserId,
           ],
         );
 
@@ -698,7 +779,7 @@ export class GrabFoodService implements OnModuleInit {
             branchId,
             parsed.externalOrderId,
             orderId,
-            parsed.shortCode,
+            finalOrderCode,
             parsed.source,
             JSON.stringify(rawBody),
           ],
@@ -719,15 +800,19 @@ export class GrabFoodService implements OnModuleInit {
   async simulateIncomingOrder(
     input: SimulateGrabOrderInput,
     scope: BranchScope,
+    actorUserId?: string,
   ) {
     if (input.rawNotificationText?.trim()) {
+      const simNotifSuffix = Math.floor(100 + Math.random() * 900);
       return this.handleIncomingWebhook({
         rawBody: {
+          orderID: `SIM-NOTIF-${Date.now()}-${simNotifSuffix}`,
           title: 'Đơn hàng GrabFood mới',
           text: input.rawNotificationText.trim(),
         },
         explicitBranchId: scope.branchId,
         explicitSource: 'simulator',
+        actorUserId,
       });
     }
 
@@ -788,6 +873,7 @@ export class GrabFoodService implements OnModuleInit {
       rawBody: simulatedPartnerPayload,
       explicitBranchId: scope.branchId,
       explicitSource: 'simulator',
+      actorUserId,
     });
   }
 }
