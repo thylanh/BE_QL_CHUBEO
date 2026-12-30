@@ -18,7 +18,13 @@ const initApp = (app: INestApplication) => {
     origin: origins,
     credentials: true,
     methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'x-branch-id'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'x-branch-id',
+      'x-grab-signature',
+      'x-grab-webhook-token',
+    ],
   });
   app.enableShutdownHooks();
   return app;

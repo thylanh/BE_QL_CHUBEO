@@ -89,7 +89,7 @@ export interface OrderReceipt {
 
 type OrderRow = Omit<Order, 'lines'> & { line: OrderItem | null };
 
-const orderQuery = `SELECT o.id, o.branch_id AS "branchId", COALESCE(o.table_name, '') AS "table", COALESCE(o.order_type, 'Tại quán') AS "orderType", o.customer_count AS "customerCount", o.total::float8 - o.service_fee::float8 AS subtotal, o.service_fee::float8 AS "serviceFee", o.total::float8, o.status, o.note, o.created_by AS "createdBy", o.created_at AS "createdAt", o.completed_at AS "completedAt", o.cancelled_at AS "cancelledAt", CASE WHEN oi.menu_item_id IS NULL THEN NULL ELSE json_build_object('menuItemId', oi.menu_item_id, 'name', oi.name, 'quantity', oi.quantity, 'price', oi.price::float8, 'total', oi.total::float8) END AS line FROM orders o LEFT JOIN order_items oi ON oi.order_id = o.id`;
+const orderQuery = `SELECT o.id, o.branch_id AS "branchId", COALESCE(NULLIF(TRIM(o.code), ''), 'HD-' || SPLIT_PART(o.id::text, '-', 4)) AS code, COALESCE(o.table_name, '') AS "table", COALESCE(o.order_type, 'Tại quán') AS "orderType", o.customer_count AS "customerCount", o.total::float8 - o.service_fee::float8 AS subtotal, o.service_fee::float8 AS "serviceFee", o.total::float8, o.status, o.note, o.created_by AS "createdBy", o.created_at AS "createdAt", o.completed_at AS "completedAt", o.cancelled_at AS "cancelledAt", CASE WHEN oi.menu_item_id IS NULL AND oi.name IS NULL THEN NULL ELSE json_build_object('menuItemId', COALESCE(oi.menu_item_id::text, 'custom'), 'name', oi.name, 'quantity', oi.quantity, 'price', oi.price::float8, 'total', oi.total::float8) END AS line FROM orders o LEFT JOIN order_items oi ON oi.order_id = o.id`;
 
 @Injectable()
 export class OrdersStoreService {
@@ -407,7 +407,7 @@ function groupOrders(rows: OrderRow[]) {
     const order = orders.get(row.id) ?? {
       id: row.id,
       ...(row.branchId ? { branchId: row.branchId } : {}),
-      code: 'HD' + '-' + row.id.split('-')[3],
+      code: row.code || 'HD' + '-' + row.id.split('-')[3],
       table: row.table,
       orderType: row.orderType,
       lines: [],
@@ -426,7 +426,7 @@ function groupOrders(rows: OrderRow[]) {
         ? new Date(row.cancelledAt).toISOString()
         : undefined,
     };
-    if (row.line?.menuItemId) order.lines.push(row.line);
+    if (row.line?.menuItemId || row.line?.name) order.lines.push(row.line);
     orders.set(row.id, order);
   }
   return [...orders.values()];

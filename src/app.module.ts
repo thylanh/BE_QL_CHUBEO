@@ -14,6 +14,7 @@ import { CashbookModule } from './modules/cashbook/cashbook.module';
 import { BranchesModule } from './modules/branches/branches.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { HealthModule } from './modules/health/health.module';
+import { GrabFoodModule } from './modules/grabfood/grabfood.module';
 import { DatabaseModule } from './shared/database.module';
 
 @Module({
@@ -34,6 +35,7 @@ import { DatabaseModule } from './shared/database.module';
     BranchesModule,
     NotificationsModule,
     HealthModule,
+    GrabFoodModule,
   ],
 })
 export class AppModule {}
