@@ -1,5 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 
+export type DeliveryPlatform = 'GRABFOOD' | 'SHOPEEFOOD';
+
 export interface ParsedGrabModifier {
   name: string;
   quantity: number;
@@ -16,17 +18,21 @@ export interface ParsedGrabOrderItem {
 }
 
 export interface ParsedGrabWebhookPayload {
-  source: 'partner_api' | 'notification_bridge' | 'simulator';
+  platform: DeliveryPlatform;
+  source: 'partner_api' | 'notification_bridge' | 'ocr_vision' | 'simulator';
   eventType: 'ORDER_SUBMIT' | 'ORDER_STATE';
   externalOrderId: string;
-  shortCode: string; // e.g. "GF-284"
+  shortCode: string; // e.g. "GF-135" or "SPF-135"
   merchantId?: string;
   orderState?: 'NEW' | 'CONFIRMED' | 'CANCELLED' | 'COMPLETED';
   orderType: 'Giao hàng' | 'Mang đi';
   customerName?: string;
   customerPhone?: string;
   serviceFee: number;
+  grossSubtotal?: number;
+  merchantDiscount?: number;
   reportedTotal?: number;
+  hasAppPricing: boolean;
   currencyExponent: number;
   note?: string;
   items: ParsedGrabOrderItem[];
@@ -49,21 +55,98 @@ export function removeDiacritics(value: string): string {
     .trim();
 }
 
-function normalizeGrabCode(
+export function detectDeliveryPlatform(
+  rawBody: Record<string, unknown>,
+  explicitPlatform?: DeliveryPlatform,
+): DeliveryPlatform {
+  if (explicitPlatform === 'SHOPEEFOOD' || explicitPlatform === 'GRABFOOD') {
+    return explicitPlatform;
+  }
+
+  const rawPlatform =
+    typeof rawBody.platform === 'string'
+      ? rawBody.platform.trim().toUpperCase()
+      : '';
+  if (rawPlatform.includes('SHOPEE') || rawPlatform === 'SPF') {
+    return 'SHOPEEFOOD';
+  }
+  if (rawPlatform.includes('GRAB') || rawPlatform === 'GF') {
+    return 'GRABFOOD';
+  }
+
+  const pkg = [
+    rawBody.packageName,
+    rawBody.appPackage,
+    rawBody.app,
+    rawBody.appName,
+  ]
+    .filter((v): v is string => typeof v === 'string')
+    .join(' ')
+    .toLowerCase();
+
+  if (
+    pkg.includes('shopee') ||
+    pkg.includes('foody') ||
+    pkg.includes('deliverynow') ||
+    pkg.includes('nowmerchant')
+  ) {
+    return 'SHOPEEFOOD';
+  }
+  if (pkg.includes('grab')) {
+    return 'GRABFOOD';
+  }
+
+  const textBlob = [
+    rawBody.title,
+    rawBody.text,
+    rawBody.body,
+    rawBody.rawText,
+    rawBody.message,
+    rawBody.shortOrderNumber,
+    rawBody.code,
+  ]
+    .filter((v): v is string => typeof v === 'string')
+    .join('\n');
+  const plain = removeDiacritics(textBlob);
+
+  if (
+    /\bspf[-\s]?\d{2,8}\b/i.test(textBlob) ||
+    /\b(shopeefood|shopee food|shopee partner|nowfood)\b/.test(plain)
+  ) {
+    return 'SHOPEEFOOD';
+  }
+
+  return 'GRABFOOD';
+}
+
+export function normalizeDeliveryCode(
   rawCode?: string | null,
+  platform: DeliveryPlatform = 'GRABFOOD',
   fallbackId?: string,
 ): string {
+  const prefix = platform === 'SHOPEEFOOD' ? 'SPF' : 'GF';
   if (rawCode && rawCode.trim()) {
-    const cleaned = rawCode.trim().toUpperCase().replace(/^#/, '');
-    return cleaned.startsWith('GF-')
-      ? cleaned
-      : `GF-${cleaned.replace(/^GF/i, '')}`;
+    const cleaned = rawCode
+      .trim()
+      .toUpperCase()
+      .replace(/^#/, '')
+      .replace(/\s+/g, '');
+    if (cleaned.startsWith('GF-') || cleaned.startsWith('SPF-')) {
+      if (platform === 'SHOPEEFOOD' && cleaned.startsWith('SPF-')) {
+        return cleaned;
+      }
+      if (platform === 'GRABFOOD' && cleaned.startsWith('GF-')) {
+        return cleaned;
+      }
+    }
+    const stripped = cleaned.replace(/^(?:SPF|GF)[-_]?/i, '');
+    return `${prefix}-${stripped || '100'}`;
   }
   const suffix = (fallbackId || String(Math.floor(100 + Math.random() * 900)))
     .replace(/[^A-Z0-9]/gi, '')
     .slice(-5)
     .toUpperCase();
-  return `GF-${suffix || '100'}`;
+  return `${prefix}-${suffix || '100'}`;
 }
 
 function normalizeVndPrice(
@@ -83,6 +166,21 @@ function normalizeVndPrice(
     return Math.round(num / 100);
   }
   return Math.round(num);
+}
+
+function parseVietnameseMoneyToken(token?: string | null): number | null {
+  if (!token) return null;
+  const cleaned = token.trim().replace(/[^\d.,-]/g, '');
+  if (!cleaned) return null;
+  const negative = cleaned.startsWith('-');
+  const digitsOnly = cleaned.replace(/[.,-]/g, '');
+  if (!digitsOnly) return null;
+  let val = Number(digitsOnly);
+  if (!Number.isFinite(val) || val <= 0) return null;
+  if (val < 1000 && /k\b/i.test(token)) {
+    val *= 1000;
+  }
+  return negative ? -val : val;
 }
 
 function mapGrabExternalState(
@@ -114,134 +212,323 @@ function mapGrabExternalState(
   return 'NEW';
 }
 
-function parseNotificationBridgeText(
+export function parseOrderTextOrOcr(
   title: string,
   bodyText: string,
+  platform: DeliveryPlatform,
 ): {
   shortCode: string;
   externalOrderId: string;
   items: ParsedGrabOrderItem[];
+  grossSubtotal?: number;
+  merchantDiscount?: number;
   reportedTotal?: number;
+  hasAppPricing: boolean;
   note?: string;
 } {
   const combined = `${title}\n${bodyText}`.trim();
 
-  // Extract Grab code e.g. "#GF-412", "GF-412", "GF412", "Đơn #285"
-  const codeMatch =
-    combined.match(/\b(GF[-\s]?\d{2,6})\b/i) ||
-    combined.match(/(?:đơn|don|ma|mã|#)\s*#?([A-Z0-9-]{3,12})\b/i);
-  const rawCode = codeMatch ? codeMatch[1].replace(/\s+/g, '') : null;
-  const shortCode = normalizeGrabCode(rawCode);
-  const externalOrderId = rawCode
-    ? `notif-${shortCode}`
-    : `notif-${Date.now()}`;
-
-  // Extract optional total e.g. "Tổng: 155.000đ" or "155,000 VND"
-  let reportedTotal: number | undefined;
-  const totalMatch = combined.match(
-    /(?:tổng|tong|total|thanh toán|thanh toan)\s*[:-]?\s*(\d{1,3}(?:[.,]\d{3})+|\d{4,})\s*(?:đ|d|₫|vnd|vnđ)?/i,
+  // 1. Extract explicit Booking/Order ID (e.g. "Mã đặt hàng A-A8V6XBVWWFV8AV" or "Mã đơn hàng: 241230...")
+  const bookingIdMatch = combined.match(
+    /(?:mã đặt hàng|ma dat hang|mã đơn hàng|ma don hang|order\s*id)\s*[:-]?\s*([A-Z0-9-]{6,28})\b/i,
   );
-  if (totalMatch) {
-    const parsedTotal = Number(totalMatch[1].replace(/[.,]/g, ''));
-    if (Number.isFinite(parsedTotal) && parsedTotal > 0) {
-      reportedTotal = parsedTotal;
+  const extractedBookingId = bookingIdMatch ? bookingIdMatch[1].trim() : null;
+
+  // 2. Extract short code e.g. "GF-135", "SPF-208", "#GF-689", "Đơn #285"
+  const explicitPrefixMatch = combined.match(/\b((?:GF|SPF)[-\s]?\d{2,7})\b/i);
+  const genericCodeMatch = !explicitPrefixMatch
+    ? combined.match(/(?:đơn|don|mã|ma|#)\s*#?((?:GF|SPF)?[-_]?[0-9]{2,8})\b/i)
+    : null;
+  const rawCode = explicitPrefixMatch
+    ? explicitPrefixMatch[1].replace(/\s+/g, '')
+    : genericCodeMatch
+      ? genericCodeMatch[1].replace(/\s+/g, '')
+      : null;
+
+  const shortCode = normalizeDeliveryCode(
+    rawCode,
+    platform,
+    extractedBookingId ?? undefined,
+  );
+  const externalOrderId =
+    extractedBookingId ||
+    (rawCode
+      ? `notif-${platform.toLowerCase()}-${shortCode}`
+      : `notif-${platform.toLowerCase()}-${Date.now()}`);
+
+  const lines = bodyText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  let reportedTotal: number | undefined;
+  let subtotalCandidate: number | undefined;
+  let discountTotal = 0;
+  const noteList: string[] = [];
+
+  // Extract inline "Ghi chú: ..."
+  const explicitNoteMatch = bodyText.match(
+    /(?:ghi chú|ghi chu|note|lưu ý|luu y)\s*[:-]\s*([^\n;|]+)/i,
+  );
+  if (explicitNoteMatch) {
+    noteList.push(explicitNoteMatch[1].trim());
+  }
+
+  // Detect cutlery instruction (e.g. "X Không cần dụng cụ ăn uống")
+  for (const line of lines) {
+    const plain = removeDiacritics(line);
+    if (
+      plain.includes('khong can dung cu') ||
+      plain.includes('khong lay dua')
+    ) {
+      noteList.push('Không cần dụng cụ ăn uống');
+      break;
     }
   }
 
-  // Extract optional note e.g. "Ghi chú: Không mắm tôm"
-  let note: string | undefined;
-  const noteMatch = bodyText.match(
-    /(?:ghi chú|ghi chu|note|lưu ý|luu y)\s*[:-]\s*([^\n;|]+)/i,
-  );
-  if (noteMatch) {
-    note = noteMatch[1].trim();
-  }
+  // Scan totals and discounts line by line
+  for (const line of lines) {
+    const plain = removeDiacritics(line);
 
-  // Clean body text before splitting items
-  const cleanedBody = bodyText
-    .replace(/(?:ghi chú|ghi chu|note|lưu ý|luu y)\s*[:-]\s*[^\n;|]+/gi, '')
-    .replace(
-      /(?:tổng|tong|total|thanh toán|thanh toan)\s*[:-]?\s*\d[\d.,]*\s*(?:đ|d|₫|vnd|vnđ)?/gi,
-      '',
-    )
-    .trim();
-
-  const segments = cleanedBody
-    .split(/[\n;|]+|,\s*(?=\d+\s*[xX×]|\D)/)
-    .map((s) => s.trim().replace(/^[-•*+]\s*/, ''))
-    .filter(Boolean);
-
-  const items: ParsedGrabOrderItem[] = [];
-  for (const seg of segments) {
-    const segPlain = removeDiacritics(seg);
-    if (
-      /^(don hang|grabfood|ban co don|khach hang|tai xe)\b/.test(segPlain) &&
-      !/\d+\s*[xX×]/.test(seg)
-    ) {
+    // Final Total: "Tổng cộng 68.000đ" / "Thanh toán 68.000đ"
+    const finalTotalMatch = line.match(
+      /(?:tổng cộng|tong cong|khách trả|tong thanh toan|thanh toán|thanh toan|total)\s*[:-]?\s*(\d{1,3}(?:[.,]\d{3})+|\d{4,})\s*(?:đ|d|₫|vnd|vnđ)?/i,
+    );
+    if (finalTotalMatch && !plain.includes('tam tinh')) {
+      const val = parseVietnameseMoneyToken(finalTotalMatch[1]);
+      if (val && val > 0) {
+        reportedTotal = val;
+      }
       continue;
     }
 
-    // Format A: "2x Bún đậu đặc biệt (69.000đ)" or "2 x Bún đậu đặc biệt - 69000" or "2 Bún đậu thập cẩm"
-    const qtyFirst = seg.match(
-      /^(\d+)\s*(?:[xX×]|phần|phan|suất|suat)?\s+(.+?)(?:\s*[-–(:=]?\s*(\d{1,3}(?:[.,]\d{3})+|\d{4,})\s*(?:đ|d|₫|vnd|vnđ)?\)?)?$/i,
+    // Subtotal: "Tổng (tạm tính) 68.000đ" or "Tổng: 68.000đ"
+    const subMatch = line.match(
+      /(?:tổng\s*\(tạm tính\)|tong\s*\(tam tinh\)|tạm tính|tam tinh|tổng|tong)\s*[:-]?\s*(\d{1,3}(?:[.,]\d{3})+|\d{4,})\s*(?:đ|d|₫|vnd|vnđ)?/i,
     );
-    if (qtyFirst) {
-      const qty = Number(qtyFirst[1]);
-      const rawDishName = qtyFirst[2]
-        .trim()
-        .replace(/[-–:(]+$/, '')
-        .trim();
-      const rawPrice = qtyFirst[3]
-        ? Number(qtyFirst[3].replace(/[.,]/g, ''))
-        : null;
+    if (subMatch) {
+      const val = parseVietnameseMoneyToken(subMatch[1]);
+      if (val && val > 0) {
+        subtotalCandidate = val;
+      }
+      continue;
+    }
+
+    // Merchant Promo / Discount line e.g. "[Tiêu Điểm] Giảm giá món ... -10.000"
+    const negMoneyMatch = line.match(
+      /-\s*(\d{1,3}(?:[.,]\d{3})+|\d{4,})\s*(?:đ|d|₫|vnd|vnđ)?\b/i,
+    );
+    if (
+      negMoneyMatch &&
+      (plain.includes('giam') ||
+        plain.includes('khuyen mai') ||
+        plain.includes('voucher') ||
+        plain.includes('tieu diem') ||
+        plain.includes('uu dai') ||
+        line.includes('['))
+    ) {
+      const val = parseVietnameseMoneyToken(negMoneyMatch[1]);
+      if (val && val > 0) {
+        discountTotal += val;
+      }
+    }
+  }
+
+  if (reportedTotal === undefined && subtotalCandidate !== undefined) {
+    reportedTotal = subtotalCandidate;
+  }
+
+  // Parse dish lines & attached customer note lines (supports both multi-line OCR screenshots and compact notifications)
+  const items: ParsedGrabOrderItem[] = [];
+  let collectingItemNote = false;
+
+  const isIgnoredMetaLine = (line: string, plain: string): boolean => {
+    if (!plain) return true;
+    if (/^\d{1,2}:\d{2}\b/.test(plain)) return true; // phone clock status bar "16:54 ..."
+    if (/^(?:¢|&|<|←)?\s*(?:gf|spf)[-\s]?\d+\b/i.test(line)) return true;
+    if (
+      /^(?:ma dat hang|ma don hang|1 san pham|\d+\s+san pham\s+cho|don hang nay khong co anh|x\s+khong can dung cu|khong can dung cu|bao gom thue|tong\s*\(|tong cong|tam tinh|bao cao su co|su co|ø|ghi chu|note|luu y)\b/.test(
+        plain,
+      )
+    ) {
+      return true;
+    }
+    if (
+      plain.includes('giam gia') ||
+      plain.includes('tieu diem') ||
+      /^\d+k\s*\(mon tu/i.test(plain)
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  // Check if single-line comma-separated format e.g. "2x Bún đậu đặc biệt, 1x Trà tắc"
+  const candidateSegments: string[] = [];
+  for (const rawLine of lines) {
+    if (/\d+\s*[xX×]\s+\S+.*,\s*\d+\s*[xX×]\s+\S+/.test(rawLine)) {
+      for (const part of rawLine.split(/,\s*(?=\d+\s*[xX×])/)) {
+        if (part.trim()) candidateSegments.push(part.trim());
+      }
+    } else {
+      candidateSegments.push(rawLine);
+    }
+  }
+
+  for (const seg of candidateSegments) {
+    const cleanSeg = seg.replace(/^[-•*+]\s*/, '').trim();
+    const plain = removeDiacritics(cleanSeg);
+
+    if (isIgnoredMetaLine(cleanSeg, plain)) {
+      collectingItemNote = false;
+      continue;
+    }
+
+    if (
+      /^(don hang|grabfood|shopeefood|ban co don|khach hang|tai xe)\b/.test(
+        plain,
+      ) &&
+      !/\d+\s*[xX×]/.test(cleanSeg)
+    ) {
+      collectingItemNote = false;
+      continue;
+    }
+
+    // Format A1 (explicit x/phần/suất OR trailing price): "1x Mẹt Đặc Biệt "Một" Người 78.000"
+    const qtyExplicit = cleanSeg.match(
+      /^(\d{1,2})\s*(?:[xX×]|phần|phan|suất|suat)\s+(.+?)(?:\s+[-–(:=]?\s*(\d{1,3}(?:[.,]\d{3})+|\d{4,})\s*(?:đ|d|₫|vnd|vnđ)?\)?)?$/i,
+    );
+    // Format A2 (number + space + dish name without 'x', e.g. "2 Bún đậu thập cẩm 90.000")
+    const qtyImplicit = !qtyExplicit
+      ? cleanSeg.match(
+          /^(\d{1,2})\s+([A-Za-zÀ-ỹ"'].+?)(?:\s+[-–(:=]?\s*(\d{1,3}(?:[.,]\d{3})+|\d{4,})\s*(?:đ|d|₫|vnd|vnđ)?\)?)?$/i,
+        )
+      : null;
+
+    const matchedQtyLine = qtyExplicit || qtyImplicit;
+    if (matchedQtyLine) {
+      // Avoid matching "10K (Món từ 40K)" or "1 sản phẩm cho ***"
+      if (!/san pham cho/i.test(plain) && !/^\d+\s*k\b/i.test(plain)) {
+        const qty = Number(matchedQtyLine[1]);
+        const rawDishName = matchedQtyLine[2]
+          .trim()
+          .replace(/[-–:(]+$/, '')
+          .trim();
+        const parsedLinePrice = parseVietnameseMoneyToken(matchedQtyLine[3]);
+        // In GrabMerchant & ShopeeFood screenshots, the trailing number on "2x Món A 156.000" is the line total (or unitPrice when qty=1)
+        const unitPrice =
+          parsedLinePrice && parsedLinePrice > 0
+            ? qty > 1
+              ? Math.round(parsedLinePrice / qty)
+              : parsedLinePrice
+            : null;
+
+        if (qty > 0 && rawDishName.length >= 2) {
+          items.push({
+            name: rawDishName,
+            quantity: qty,
+            unitPrice,
+            modifiers: [],
+          });
+          collectingItemNote = true;
+          continue;
+        }
+      }
+    }
+
+    // Format B: "Bún đậu đặc biệt x2" or "Bún đậu đặc biệt x 2 130.000"
+    const nameFirst = cleanSeg.match(
+      /^(.+?)\s+[xX×]\s*(\d{1,2})(?:\s+[-–(:=]?\s*(\d{1,3}(?:[.,]\d{3})+|\d{4,})\s*(?:đ|d|₫|vnd|vnđ)?\)?)?$/i,
+    );
+    if (nameFirst) {
+      const rawDishName = nameFirst[1].trim();
+      const qty = Number(nameFirst[2]);
+      const parsedLinePrice = parseVietnameseMoneyToken(nameFirst[3]);
+      const unitPrice =
+        parsedLinePrice && parsedLinePrice > 0
+          ? qty > 1
+            ? Math.round(parsedLinePrice / qty)
+            : parsedLinePrice
+          : null;
       if (qty > 0 && rawDishName.length >= 2) {
         items.push({
           name: rawDishName,
           quantity: qty,
-          unitPrice:
-            rawPrice && Number.isFinite(rawPrice) && rawPrice > 0
-              ? rawPrice
-              : null,
+          unitPrice,
           modifiers: [],
         });
+        collectingItemNote = true;
         continue;
       }
     }
 
-    // Format B: "Bún đậu đặc biệt x2"
-    const nameFirst = seg.match(/^(.+?)\s+[xX×]\s*(\d+)$/);
-    if (nameFirst) {
-      const rawDishName = nameFirst[1].trim();
-      const qty = Number(nameFirst[2]);
-      if (qty > 0 && rawDishName.length >= 2) {
-        items.push({
-          name: rawDishName,
-          quantity: qty,
-          unitPrice: null,
-          modifiers: [],
-        });
+    // Customer note bubble directly below an item in GrabMerchant / ShopeeFood OCR (e.g. "@ không cần dồi sụn với rau ăn kèm ,\nkco btrang thì e xin ạ...")
+    if (collectingItemNote && items.length > 0) {
+      const cleanedNoteLine = cleanSeg.replace(/^[@©💬📝#]+\s*/u, '').trim();
+      if (cleanedNoteLine.length >= 3) {
+        const lastItem = items[items.length - 1];
+        lastItem.note = lastItem.note
+          ? `${lastItem.note} ${cleanedNoteLine}`
+          : cleanedNoteLine;
       }
     }
   }
+
+  for (const it of items) {
+    if (it.note) {
+      noteList.push(items.length > 1 ? `${it.name}: ${it.note}` : it.note);
+    }
+  }
+
+  const itemsSum = items.reduce(
+    (sum, it) => sum + (it.unitPrice ?? 0) * it.quantity,
+    0,
+  );
+  const hasAnyItemPrice = items.some(
+    (it) => it.unitPrice !== null && it.unitPrice > 0,
+  );
+  const hasAppPricing =
+    hasAnyItemPrice || (reportedTotal !== undefined && reportedTotal > 0);
+
+  const grossSubtotal = itemsSum > 0 ? itemsSum : reportedTotal;
+  const inferredDiscount =
+    discountTotal > 0
+      ? discountTotal
+      : itemsSum > 0 && reportedTotal !== undefined && itemsSum > reportedTotal
+        ? itemsSum - reportedTotal
+        : undefined;
+
+  const uniqueNotes = [
+    ...new Set(noteList.map((n) => n.trim()).filter(Boolean)),
+  ];
 
   return {
     shortCode,
     externalOrderId,
     items,
+    ...(grossSubtotal !== undefined ? { grossSubtotal } : {}),
+    ...(inferredDiscount !== undefined && inferredDiscount > 0
+      ? { merchantDiscount: inferredDiscount }
+      : {}),
     ...(reportedTotal !== undefined ? { reportedTotal } : {}),
-    ...(note ? { note } : {}),
+    hasAppPricing,
+    ...(uniqueNotes.length > 0 ? { note: uniqueNotes.join(' • ') } : {}),
   };
 }
 
 export function parseGrabWebhookPayload(
   rawBody: Record<string, unknown>,
   explicitSource?: ParsedGrabWebhookPayload['source'],
+  explicitPlatform?: DeliveryPlatform,
 ): ParsedGrabWebhookPayload {
   if (!rawBody || typeof rawBody !== 'object') {
-    throw new BadRequestException('Payload GrabFood không hợp lệ');
+    throw new BadRequestException('Payload đơn hàng App không hợp lệ');
   }
 
-  // Case 1: Raw notification bridge text payload ({ title, text } / { message } / { rawText })
+  const platform = detectDeliveryPlatform(rawBody, explicitPlatform);
+  const platformLabel = platform === 'SHOPEEFOOD' ? 'ShopeeFood' : 'GrabFood';
+
+  // Case 1: Raw notification bridge / OCR text payload ({ title, text } / { message } / { rawText })
   const notifTitle =
     typeof rawBody.title === 'string' ? rawBody.title.trim() : '';
   const notifText =
@@ -256,13 +543,14 @@ export function parseGrabWebhookPayload(
             : '';
 
   if (notifText && !Array.isArray(rawBody.items)) {
-    const parsedNotif = parseNotificationBridgeText(notifTitle, notifText);
+    const parsedNotif = parseOrderTextOrOcr(notifTitle, notifText, platform);
     if (parsedNotif.items.length === 0) {
       throw new BadRequestException(
-        'Không tìm thấy danh sách món ăn trong nội dung thông báo GrabFood',
+        `Không tìm thấy danh sách món ăn trong nội dung đơn ${platformLabel}`,
       );
     }
     return {
+      platform,
       source: explicitSource ?? 'notification_bridge',
       eventType: 'ORDER_SUBMIT',
       externalOrderId:
@@ -280,14 +568,17 @@ export function parseGrabWebhookPayload(
       orderState: 'NEW',
       orderType: 'Giao hàng',
       serviceFee: 0,
+      grossSubtotal: parsedNotif.grossSubtotal,
+      merchantDiscount: parsedNotif.merchantDiscount,
       reportedTotal: parsedNotif.reportedTotal,
+      hasAppPricing: parsedNotif.hasAppPricing,
       currencyExponent: 0,
       note: parsedNotif.note,
       items: parsedNotif.items,
     };
   }
 
-  // Case 2: Official GrabFood Partner API Webhook OR Structured JSON Payload
+  // Case 2: Official Partner API Webhook OR Structured JSON Payload
   const externalOrderId =
     (typeof rawBody.orderID === 'string' && rawBody.orderID.trim()) ||
     (typeof rawBody.orderId === 'string' && rawBody.orderId.trim()) ||
@@ -332,17 +623,19 @@ export function parseGrabWebhookPayload(
       ? rawBody.lines
       : [];
 
-  // State-only update webhook (e.g. Grab sends { orderID, merchantID, state: "CANCELLED" })
+  // State-only update webhook
   if (rawItems.length === 0 && externalOrderId && orderState) {
     return {
+      platform,
       source: explicitSource ?? 'partner_api',
       eventType: 'ORDER_STATE',
       externalOrderId,
-      shortCode: normalizeGrabCode(rawShortNum, externalOrderId),
+      shortCode: normalizeDeliveryCode(rawShortNum, platform, externalOrderId),
       merchantId,
       orderState,
       orderType: 'Giao hàng',
       serviceFee: 0,
+      hasAppPricing: false,
       currencyExponent,
       items: [],
     };
@@ -350,7 +643,7 @@ export function parseGrabWebhookPayload(
 
   if (rawItems.length === 0) {
     throw new BadRequestException(
-      'Đơn hàng GrabFood phải có danh sách món (items)',
+      `Đơn hàng ${platformLabel} phải có danh sách món (items)`,
     );
   }
 
@@ -424,11 +717,62 @@ export function parseGrabWebhookPayload(
     rawBody.price && typeof rawBody.price === 'object'
       ? (rawBody.price as Record<string, unknown>)
       : null;
-  const serviceFee =
-    normalizeVndPrice(
-      rawBody.serviceFee ?? priceObj?.merchantChargeFee ?? 0,
-      currencyExponent,
-    ) ?? 0;
+
+  const itemsGrossSum = items.reduce((sum, item) => {
+    const modSum = item.modifiers.reduce(
+      (acc, m) => acc + m.price * m.quantity,
+      0,
+    );
+    return sum + ((item.unitPrice ?? 0) + modSum) * item.quantity;
+  }, 0);
+
+  const rawSubtotal = normalizeVndPrice(
+    rawBody.grossSubtotal ?? priceObj?.subtotal,
+    currencyExponent,
+  );
+  const grossSubtotal =
+    rawSubtotal && rawSubtotal > 0
+      ? rawSubtotal
+      : itemsGrossSum > 0
+        ? itemsGrossSum
+        : undefined;
+
+  const explicitDiscount = normalizeVndPrice(
+    rawBody.merchantDiscount ??
+      rawBody.discount ??
+      priceObj?.merchantFundPromo ??
+      priceObj?.promoDiscount,
+    currencyExponent,
+  );
+
+  const explicitReportedTotal = normalizeVndPrice(
+    rawBody.reportedTotal ??
+      rawBody.grossTotal ??
+      rawBody.total ??
+      priceObj?.total ??
+      priceObj?.eaterPayment,
+    currencyExponent,
+  );
+
+  const merchantDiscount =
+    explicitDiscount && explicitDiscount > 0
+      ? explicitDiscount
+      : grossSubtotal &&
+          explicitReportedTotal &&
+          grossSubtotal > explicitReportedTotal
+        ? grossSubtotal - explicitReportedTotal
+        : undefined;
+
+  const reportedTotal =
+    explicitReportedTotal && explicitReportedTotal > 0
+      ? explicitReportedTotal
+      : grossSubtotal !== undefined
+        ? Math.max(0, grossSubtotal - (merchantDiscount ?? 0))
+        : undefined;
+
+  const hasAppPricing =
+    items.some((it) => it.unitPrice !== null && it.unitPrice > 0) ||
+    (reportedTotal !== undefined && reportedTotal > 0);
 
   const receiverObj =
     (rawBody.receiver && typeof rawBody.receiver === 'object'
@@ -458,7 +802,7 @@ export function parseGrabWebhookPayload(
     noteParts.push(rawBody.note.trim());
   }
   if (rawBody.cutlery === false) {
-    noteParts.push('Không lấy đũa/muỗng nhựa');
+    noteParts.push('Không cần dụng cụ ăn uống');
   }
 
   for (const item of items) {
@@ -472,16 +816,25 @@ export function parseGrabWebhookPayload(
     }
     if (item.note) extras.push(item.note);
     if (extras.length > 0) {
-      noteParts.push(`${item.name}: ${extras.join(' | ')}`);
+      noteParts.push(
+        items.length > 1
+          ? `${item.name}: ${extras.join(' | ')}`
+          : extras.join(' | '),
+      );
     }
   }
 
   const resolvedExternalId =
     externalOrderId ||
-    `grab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  const shortCode = normalizeGrabCode(rawShortNum, resolvedExternalId);
+    `${platform.toLowerCase()}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const shortCode = normalizeDeliveryCode(
+    rawShortNum,
+    platform,
+    resolvedExternalId,
+  );
 
   return {
+    platform,
     source:
       explicitSource ??
       (rawBody.orderID || rawBody.shortOrderNumber
@@ -495,7 +848,11 @@ export function parseGrabWebhookPayload(
     orderType,
     customerName,
     customerPhone,
-    serviceFee,
+    serviceFee: 0,
+    grossSubtotal,
+    ...(merchantDiscount ? { merchantDiscount } : {}),
+    ...(reportedTotal !== undefined ? { reportedTotal } : {}),
+    hasAppPricing,
     currencyExponent,
     ...(noteParts.length > 0 ? { note: noteParts.join(' • ') } : {}),
     items,
@@ -514,6 +871,9 @@ export function matchGrabDishToMenu(
   const targetLower = grabDishName.toLowerCase().trim();
   const targetCleanLower = cleanedGrab.toLowerCase();
   const targetPlain = removeDiacritics(cleanedGrab || grabDishName);
+  const targetNoPrefix = targetPlain
+    .replace(/^(?:met|phan|suat|hop)\s+(?:bun\s+dau\s+)?/, '')
+    .trim();
   const targetTokens = targetPlain.split(/\s+/).filter(Boolean);
 
   let best: BranchMenuLookupItem | null = null;
@@ -527,7 +887,7 @@ export function matchGrabDishToMenu(
     let score = 0;
     if (candLower === targetLower || candLower === targetCleanLower) {
       score = 100;
-    } else if (candPlain === targetPlain) {
+    } else if (candPlain === targetPlain || candPlain === targetNoPrefix) {
       score = 96;
     } else if (
       candPlain.length >= 4 &&
@@ -550,4 +910,85 @@ export function matchGrabDishToMenu(
   }
 
   return bestScore >= 72 ? best : null;
+}
+
+export async function parseDeliveryScreenshotWithGemini(options: {
+  imageBase64?: string;
+  mimeType?: string;
+  ocrText?: string;
+  platformHint?: DeliveryPlatform;
+  geminiApiKey?: string;
+}): Promise<ParsedGrabWebhookPayload | null> {
+  const apiKey = (
+    options.geminiApiKey ||
+    process.env.GEMINI_API_KEY ||
+    ''
+  ).trim();
+  if (!apiKey || (!options.imageBase64 && !options.ocrText)) {
+    return null;
+  }
+
+  const parts: Array<Record<string, unknown>> = [
+    {
+      text: `Bạn là AI đọc ảnh chụp màn hình đơn hàng GrabFood (GrabMerchant) và ShopeeFood (Shopee Partner) cho quán ăn Việt Nam.
+Hãy trích xuất chính xác JSON (không kèm markdown):
+{
+  "platform": "GRABFOOD" hoặc "SHOPEEFOOD",
+  "shortOrderNumber": "GF-135" hoặc "SPF-135",
+  "orderID": "mã đặt hàng dài nếu có VD A-A8V6XBVWWFV8AV",
+  "cutlery": true hoặc false (false nếu có dòng Không cần dụng cụ ăn uống),
+  "grossSubtotal": số tiền gốc các món trước giảm giá (VD 78000),
+  "merchantDiscount": số tiền giảm giá/khuyến mãi món (số dương, VD 10000),
+  "reportedTotal": số tiền Tổng cộng / Tạm tính sau giảm giá trên đơn (VD 68000),
+  "note": "ghi chú khách hàng (VD không cần dồi sụn...)",
+  "items": [
+    { "name": "tên món trên app", "quantity": 1, "price": 78000 }
+  ]
+}`,
+    },
+  ];
+
+  if (options.imageBase64) {
+    const cleanB64 = options.imageBase64.replace(/^data:[^;]+;base64,/, '');
+    parts.push({
+      inlineData: {
+        mimeType: options.mimeType || 'image/jpeg',
+        data: cleanB64,
+      },
+    });
+  }
+  if (options.ocrText?.trim()) {
+    parts.push({ text: `Văn bản OCR tham khảo:\n${options.ocrText.trim()}` });
+  }
+
+  try {
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts }],
+          generationConfig: {
+            temperature: 0.1,
+            responseMimeType: 'application/json',
+          },
+        }),
+      },
+    );
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const jsonText = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+    if (!jsonText) return null;
+    const parsedJson = JSON.parse(jsonText) as Record<string, unknown>;
+    return parseGrabWebhookPayload(
+      parsedJson,
+      'ocr_vision',
+      options.platformHint,
+    );
+  } catch {
+    return null;
+  }
 }

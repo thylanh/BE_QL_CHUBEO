@@ -16,7 +16,10 @@ import {
   BranchContextService,
 } from '../../shared/branch-context';
 import { AuthGuard, Roles } from '../auth/auth.guard';
+import type { DeliveryPlatform } from './grabfood.parser';
 import {
+  type AiParseDeliveryOrderInput,
+  type CreatePreviewDeliveryOrderInput,
   GrabFoodService,
   type SimulateGrabOrderInput,
   type UpdateGrabFoodConfigInput,
@@ -29,7 +32,7 @@ export class GrabFoodController {
     private readonly branchContext: BranchContextService,
   ) {}
 
-  // Public Webhook for GrabFood Partner API & GrabMerchant Notification Forwarders (per-branch token)
+  // Public Webhook for GrabFood & ShopeeFood (per-branch token auto-identifies platform)
   @Post('webhook/:token')
   @HttpCode(200)
   async webhookWithToken(
@@ -44,7 +47,6 @@ export class GrabFoodController {
     });
   }
 
-  // Public Webhook for GrabFood Partner Portal (resolves branch by merchantID or x-grab-webhook-token)
   @Post('webhook')
   @HttpCode(200)
   async webhookRoot(
@@ -89,9 +91,12 @@ export class GrabFoodController {
   async regenerateToken(
     @Req() request: AuthenticatedRequest,
     @Query('branchId') branchId?: string,
+    @Query('platform') platform?: string,
   ) {
     const scope = await this.branchContext.resolveScope(request, branchId);
-    return this.grabfood.regenerateWebhookToken(scope);
+    const targetPlatform: DeliveryPlatform =
+      platform?.toUpperCase() === 'SHOPEEFOOD' ? 'SHOPEEFOOD' : 'GRABFOOD';
+    return this.grabfood.regenerateWebhookToken(scope, targetPlatform);
   }
 
   @Get('logs')
@@ -120,5 +125,60 @@ export class GrabFoodController {
       scope,
       request.user?.id,
     );
+  }
+
+  @Post('ai-parse')
+  @UseGuards(AuthGuard)
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  async aiParse(
+    @Req() request: AuthenticatedRequest,
+    @Body() body: AiParseDeliveryOrderInput = {},
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = await this.branchContext.resolveScope(request, branchId);
+    return this.grabfood.aiParseOrderScreenshot(body ?? {}, scope);
+  }
+
+  @Post('create-from-preview')
+  @UseGuards(AuthGuard)
+  @Roles('ADMIN', 'MANAGER', 'STAFF')
+  async createFromPreview(
+    @Req() request: AuthenticatedRequest,
+    @Body() body: CreatePreviewDeliveryOrderInput,
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = await this.branchContext.resolveScope(request, branchId);
+    return this.grabfood.createOrderFromPreview(body, scope, request.user?.id);
+  }
+}
+
+@Controller('integrations/shopeefood')
+export class ShopeeFoodController {
+  constructor(private readonly grabfood: GrabFoodService) {}
+
+  @Post('webhook/:token')
+  @HttpCode(200)
+  async webhookWithToken(
+    @Param('token') token: string,
+    @Body() body: Record<string, unknown> = {},
+  ) {
+    return this.grabfood.handleIncomingWebhook({
+      webhookToken: token,
+      rawBody: body ?? {},
+      explicitPlatform: 'SHOPEEFOOD',
+    });
+  }
+
+  @Post('webhook')
+  @HttpCode(200)
+  async webhookRoot(
+    @Body() body: Record<string, unknown> = {},
+    @Query('token') queryToken?: string,
+  ) {
+    return this.grabfood.handleIncomingWebhook({
+      webhookToken: queryToken || undefined,
+      rawBody: body ?? {},
+      explicitPlatform: 'SHOPEEFOOD',
+    });
   }
 }
