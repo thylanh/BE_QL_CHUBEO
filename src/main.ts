@@ -2,7 +2,7 @@
 // import { AppModule } from './app.module';
 
 // async function bootstrap() {
-//   const app = await NestFactory.create(AppModule);
+//   const app = await NestFactory.create(AppModule, { bodyParser: false });
 //   await app.listen(process.env.PORT ?? 3000);
 // }
 // bootstrap();
@@ -19,7 +19,7 @@ async function bootstrap() {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { bodyParser: false });
 
   const {
     PORT = 3000,

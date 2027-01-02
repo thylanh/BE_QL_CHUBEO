@@ -576,15 +576,40 @@ export class GrabFoodService implements OnModuleInit {
       }
     }
 
-    const parsed = parseGrabWebhookPayload(
-      options.rawBody,
-      options.explicitSource,
-      tokenPlatform,
-    );
-
     if (!configRow && options.explicitBranchId) {
       configRow = await this.getOrCreateConfigRow(options.explicitBranchId);
-    } else if (!configRow && parsed.merchantId) {
+    }
+
+    let parsed: ParsedGrabWebhookPayload;
+    try {
+      parsed = parseGrabWebhookPayload(
+        options.rawBody,
+        options.explicitSource,
+        tokenPlatform,
+      );
+    } catch (parseError) {
+      if (configRow) {
+        await this.database.query(
+          `INSERT INTO grabfood_webhook_logs (
+             id, branch_id, platform, external_order_id, source, raw_payload, status, error_message, created_at
+           ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'ERROR', $7, NOW())`,
+          [
+            randomUUID(),
+            configRow.branchId,
+            tokenPlatform ?? 'GRABFOOD',
+            `parse-err-${Date.now()}`,
+            options.explicitSource ?? 'notification_bridge',
+            JSON.stringify(options.rawBody ?? {}),
+            parseError instanceof Error
+              ? parseError.message
+              : String(parseError),
+          ],
+        );
+      }
+      throw parseError;
+    }
+
+    if (!configRow && parsed.merchantId) {
       const byMerchant = await this.database.query<GrabConfigDbRow>(
         `SELECT ${this.selectConfigColumns}
          FROM grabfood_configs
@@ -845,6 +870,32 @@ export class GrabFoodService implements OnModuleInit {
         duplicate: true,
         platform: parsed.platform,
         order: existingOrder,
+      };
+    }
+
+    if (parsed.eventType === 'NON_ORDER_IGNORED') {
+      await this.database.query(
+        `INSERT INTO grabfood_webhook_logs (
+           id, branch_id, platform, external_order_id, order_code, source, raw_payload, status, error_message, created_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, 'IGNORED', $8, NOW())`,
+        [
+          randomUUID(),
+          branchId,
+          parsed.platform,
+          parsed.externalOrderId,
+          parsed.shortCode,
+          parsed.source,
+          JSON.stringify(rawBody),
+          parsed.note
+            ? `Bỏ qua thông báo không phải đơn mới: ${parsed.note}`
+            : 'Bỏ qua thông báo không phải đơn hàng mới',
+        ],
+      );
+      return {
+        status: 'IGNORED',
+        duplicate: false,
+        platform: parsed.platform,
+        message: 'Đã nhận tín hiệu nhưng không phải thông báo đơn hàng mới',
       };
     }
 

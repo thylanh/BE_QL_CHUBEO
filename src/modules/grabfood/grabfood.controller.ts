@@ -25,6 +25,18 @@ import {
   type UpdateGrabFoodConfigInput,
 } from './grabfood.service';
 
+function mergeWebhookPayload(
+  query: Record<string, unknown> = {},
+  body: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const restQuery = { ...query };
+  delete restQuery.token;
+  return {
+    ...restQuery,
+    ...(body && typeof body === 'object' ? body : {}),
+  };
+}
+
 @Controller('integrations/grabfood')
 export class GrabFoodController {
   constructor(
@@ -32,24 +44,37 @@ export class GrabFoodController {
     private readonly branchContext: BranchContextService,
   ) {}
 
-  // Public Webhook for GrabFood & ShopeeFood (per-branch token auto-identifies platform)
   @Post('webhook/:token')
   @HttpCode(200)
-  async webhookWithToken(
+  async webhookWithTokenPost(
     @Param('token') token: string,
+    @Query() query: Record<string, unknown> = {},
     @Body() body: Record<string, unknown> = {},
     @Headers('x-grab-signature') signature?: string,
   ) {
     return this.grabfood.handleIncomingWebhook({
       webhookToken: token,
       signatureHeader: signature,
-      rawBody: body ?? {},
+      rawBody: mergeWebhookPayload(query, body),
+    });
+  }
+
+  @Get('webhook/:token')
+  @HttpCode(200)
+  async webhookWithTokenGet(
+    @Param('token') token: string,
+    @Query() query: Record<string, unknown> = {},
+  ) {
+    return this.grabfood.handleIncomingWebhook({
+      webhookToken: token,
+      rawBody: mergeWebhookPayload(query, {}),
     });
   }
 
   @Post('webhook')
   @HttpCode(200)
-  async webhookRoot(
+  async webhookRootPost(
+    @Query() query: Record<string, unknown> = {},
     @Body() body: Record<string, unknown> = {},
     @Headers('x-grab-signature') signature?: string,
     @Headers('x-grab-webhook-token') headerToken?: string,
@@ -58,7 +83,20 @@ export class GrabFoodController {
     return this.grabfood.handleIncomingWebhook({
       webhookToken: headerToken || queryToken || undefined,
       signatureHeader: signature,
-      rawBody: body ?? {},
+      rawBody: mergeWebhookPayload(query, body),
+    });
+  }
+
+  @Get('webhook')
+  @HttpCode(200)
+  async webhookRootGet(
+    @Query() query: Record<string, unknown> = {},
+    @Headers('x-grab-webhook-token') headerToken?: string,
+    @Query('token') queryToken?: string,
+  ) {
+    return this.grabfood.handleIncomingWebhook({
+      webhookToken: headerToken || queryToken || undefined,
+      rawBody: mergeWebhookPayload(query, {}),
     });
   }
 
@@ -158,26 +196,54 @@ export class ShopeeFoodController {
 
   @Post('webhook/:token')
   @HttpCode(200)
-  async webhookWithToken(
+  async webhookWithTokenPost(
     @Param('token') token: string,
+    @Query() query: Record<string, unknown> = {},
     @Body() body: Record<string, unknown> = {},
   ) {
     return this.grabfood.handleIncomingWebhook({
       webhookToken: token,
-      rawBody: body ?? {},
+      rawBody: mergeWebhookPayload(query, body),
+      explicitPlatform: 'SHOPEEFOOD',
+    });
+  }
+
+  @Get('webhook/:token')
+  @HttpCode(200)
+  async webhookWithTokenGet(
+    @Param('token') token: string,
+    @Query() query: Record<string, unknown> = {},
+  ) {
+    return this.grabfood.handleIncomingWebhook({
+      webhookToken: token,
+      rawBody: mergeWebhookPayload(query, {}),
       explicitPlatform: 'SHOPEEFOOD',
     });
   }
 
   @Post('webhook')
   @HttpCode(200)
-  async webhookRoot(
+  async webhookRootPost(
+    @Query() query: Record<string, unknown> = {},
     @Body() body: Record<string, unknown> = {},
     @Query('token') queryToken?: string,
   ) {
     return this.grabfood.handleIncomingWebhook({
       webhookToken: queryToken || undefined,
-      rawBody: body ?? {},
+      rawBody: mergeWebhookPayload(query, body),
+      explicitPlatform: 'SHOPEEFOOD',
+    });
+  }
+
+  @Get('webhook')
+  @HttpCode(200)
+  async webhookRootGet(
+    @Query() query: Record<string, unknown> = {},
+    @Query('token') queryToken?: string,
+  ) {
+    return this.grabfood.handleIncomingWebhook({
+      webhookToken: queryToken || undefined,
+      rawBody: mergeWebhookPayload(query, {}),
       explicitPlatform: 'SHOPEEFOOD',
     });
   }

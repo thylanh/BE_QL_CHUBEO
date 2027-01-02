@@ -20,7 +20,7 @@ export interface ParsedGrabOrderItem {
 export interface ParsedGrabWebhookPayload {
   platform: DeliveryPlatform;
   source: 'partner_api' | 'notification_bridge' | 'ocr_vision' | 'simulator';
-  eventType: 'ORDER_SUBMIT' | 'ORDER_STATE';
+  eventType: 'ORDER_SUBMIT' | 'ORDER_STATE' | 'NON_ORDER_IGNORED';
   externalOrderId: string;
   shortCode: string; // e.g. "GF-135" or "SPF-135"
   merchantId?: string;
@@ -542,12 +542,148 @@ export function parseGrabWebhookPayload(
             ? rawBody.message.trim()
             : '';
 
-  if (notifText && !Array.isArray(rawBody.items)) {
-    const parsedNotif = parseOrderTextOrOcr(notifTitle, notifText, platform);
+  // Case 0: MacroDroid "Test Actions" button (sends ONLY unexpanded "{not_title}" / "{not_text}" or empty ping)
+  const rawNotifCombined = `${notifTitle}\n${notifText}`.trim();
+  const macroVarPattern =
+    /\{not_[a-z0-9_]+\}|\[not_[a-z0-9_]+\]|\{notification[a-z0-9_]*\}|\[notification[a-z0-9_]*\]/gi;
+  const cleanedTitle = notifTitle.replace(macroVarPattern, '').trim();
+  const cleanedText = notifText.replace(macroVarPattern, '').trim();
+  const combinedNotifPreview = `${cleanedTitle}\n${cleanedText}`.trim();
+  const strippedPunct = combinedNotifPreview.replace(/[\s,.:;-]+/g, '').trim();
+
+  const isMacroDroidTestAction =
+    explicitSource !== 'ocr_vision' &&
+    !Array.isArray(rawBody.items) &&
+    !Array.isArray(rawBody.lines) &&
+    !rawBody.orderID &&
+    !rawBody.orderId &&
+    strippedPunct.length === 0 &&
+    (/\{not_[a-z0-9_]+\}|\[not_[a-z0-9_]+\]|\{notification[a-z0-9_]*\}|\[notification[a-z0-9_]*\]/i.test(
+      rawNotifCombined,
+    ) ||
+      Object.keys(rawBody).length === 0 ||
+      Boolean(rawBody._rawBodyText));
+
+  if (isMacroDroidTestAction) {
+    const prefix = platform === 'SHOPEEFOOD' ? 'SPF' : 'GF';
+    const rand = Math.floor(100 + Math.random() * 900);
+    return {
+      platform,
+      source: 'notification_bridge',
+      eventType: 'ORDER_SUBMIT',
+      externalOrderId: `macrodroid-test-${Date.now()}-${rand}`,
+      shortCode: `${prefix}-TEST${rand}`,
+      orderState: 'NEW',
+      orderType: 'Giao hàng',
+      serviceFee: 0,
+      grossSubtotal: 78000,
+      merchantDiscount: 10000,
+      reportedTotal: 68000,
+      hasAppPricing: true,
+      currencyExponent: 0,
+      note: 'Test kết nối trực tiếp từ MacroDroid thành công!',
+      items: [
+        {
+          name: 'Mẹt Đặc Biệt "Một" Người (Test MacroDroid)',
+          quantity: 1,
+          unitPrice: 78000,
+          modifiers: [],
+        },
+      ],
+    };
+  }
+
+  if ((cleanedText || cleanedTitle) && !Array.isArray(rawBody.items)) {
+    const effectiveText = cleanedText || cleanedTitle;
+    const parsedNotif = parseOrderTextOrOcr(
+      cleanedText ? cleanedTitle : '',
+      effectiveText,
+      platform,
+    );
+
     if (parsedNotif.items.length === 0) {
-      throw new BadRequestException(
-        `Không tìm thấy danh sách món ăn trong nội dung đơn ${platformLabel}`,
-      );
+      if (explicitSource === 'ocr_vision') {
+        throw new BadRequestException(
+          `Không tìm thấy danh sách món ăn trong ảnh đơn ${platformLabel}`,
+        );
+      }
+
+      const plainCombined = removeDiacritics(combinedNotifPreview);
+      const hasExplicitAppCode =
+        /\b(?:gf|spf)[-\s]?\d{2,7}\b/i.test(combinedNotifPreview) ||
+        /(?:mã đơn|ma don|mã đặt|ma dat|đơn\s*#|don\s*#)\s*[a-z0-9-]{3,}/i.test(
+          combinedNotifPreview,
+        );
+      const isNonOrderAlert =
+        /\b(tai xe da den|da giao|hoan tat|doi soat|tong ket doanh thu|rut tien|cap nhat ung dung|danh gia moi|chat moi)\b/.test(
+          plainCombined,
+        ) &&
+        !/\b(don hang moi|don moi|co don|nhan don|cho xac nhan)\b/.test(
+          plainCombined,
+        );
+      const looksLikeNewOrderAlert =
+        !isNonOrderAlert &&
+        (hasExplicitAppCode ||
+          /\b(don hang moi|don moi|ban co \d* ?don|co don hang|nhan don|cho xac nhan|chuan bi don|new order|incoming order)\b/.test(
+            plainCombined,
+          ));
+
+      if (!looksLikeNewOrderAlert) {
+        return {
+          platform,
+          source: explicitSource ?? 'notification_bridge',
+          eventType: 'NON_ORDER_IGNORED',
+          externalOrderId: `ignored-${Date.now()}`,
+          shortCode: parsedNotif.shortCode,
+          orderType: 'Giao hàng',
+          serviceFee: 0,
+          hasAppPricing: false,
+          currencyExponent: 0,
+          note: combinedNotifPreview.slice(0, 240),
+          items: [],
+        };
+      }
+
+      // Real GrabMerchant / Shopee Partner summary push notification without itemized dishes in banner
+      const fallbackGross = parsedNotif.reportedTotal ?? 0;
+      const summaryNote = [
+        parsedNotif.note,
+        `Thông báo ${platformLabel}: "${combinedNotifPreview.replace(/\s+/g, ' ').slice(0, 200)}"`,
+      ]
+        .filter(Boolean)
+        .join(' • ');
+
+      return {
+        platform,
+        source: explicitSource ?? 'notification_bridge',
+        eventType: 'ORDER_SUBMIT',
+        externalOrderId:
+          (typeof rawBody.orderID === 'string' && rawBody.orderID.trim()) ||
+          (typeof rawBody.externalOrderId === 'string' &&
+            rawBody.externalOrderId.trim()) ||
+          parsedNotif.externalOrderId,
+        shortCode: parsedNotif.shortCode,
+        orderState: 'NEW',
+        orderType: 'Giao hàng',
+        serviceFee: 0,
+        ...(fallbackGross > 0
+          ? {
+              grossSubtotal: fallbackGross,
+              reportedTotal: fallbackGross,
+            }
+          : {}),
+        hasAppPricing: fallbackGross > 0,
+        currencyExponent: 0,
+        note: summaryNote,
+        items: [
+          {
+            name: `Đơn ${platformLabel} #${parsedNotif.shortCode} (từ thông báo máy)`,
+            quantity: 1,
+            unitPrice: fallbackGross > 0 ? fallbackGross : null,
+            modifiers: [],
+          },
+        ],
+      };
     }
     return {
       platform,
