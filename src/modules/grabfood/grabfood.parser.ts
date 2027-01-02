@@ -96,6 +96,10 @@ export function detectDeliveryPlatform(
     return 'GRABFOOD';
   }
 
+  const dynamicEntriesBlob = Object.entries(rawBody)
+    .flatMap(([k, v]) => [k, typeof v === 'string' ? v : ''])
+    .join('\n');
+
   const textBlob = [
     rawBody.title,
     rawBody.text,
@@ -104,6 +108,7 @@ export function detectDeliveryPlatform(
     rawBody.message,
     rawBody.shortOrderNumber,
     rawBody.code,
+    dynamicEntriesBlob,
   ]
     .filter((v): v is string => typeof v === 'string')
     .join('\n');
@@ -516,6 +521,133 @@ export function parseOrderTextOrOcr(
   };
 }
 
+const STRUCTURAL_WEBHOOK_KEYS = new Set([
+  'items',
+  'lines',
+  'orderid',
+  'externalorderid',
+  'id',
+  'shortordernumber',
+  'code',
+  'ordernumber',
+  'merchantid',
+  'partnermerchantid',
+  'state',
+  'orderstate',
+  'status',
+  'currency',
+  'featureflags',
+  'ordertype',
+  'price',
+  'grosssubtotal',
+  'merchantdiscount',
+  'discount',
+  'reportedtotal',
+  'grosstotal',
+  'total',
+  'receiver',
+  'eater',
+  'customername',
+  'customerphone',
+  'cutlery',
+  'servicefee',
+  'platform',
+  'app',
+  'appname',
+  'packagename',
+  'apppackage',
+  '_rawbodytext',
+  'token',
+  'branchid',
+  'note',
+]);
+
+function extractNotificationFields(rawBody: Record<string, unknown>): {
+  notifTitle: string;
+  notifText: string;
+} {
+  const stdTitle =
+    typeof rawBody.title === 'string' ? rawBody.title.trim() : '';
+  const stdTextParts = [
+    rawBody.text,
+    rawBody.bigText,
+    rawBody.body,
+    rawBody.rawText,
+    rawBody.notification,
+    !Array.isArray(rawBody.items) ? rawBody.message : '',
+  ]
+    .filter((v): v is string => typeof v === 'string' && Boolean(v.trim()))
+    .map((v) => v.trim());
+
+  const dedupedStdText = [...new Set(stdTextParts)].join('\n');
+  if (stdTitle || dedupedStdText) {
+    return { notifTitle: stdTitle, notifText: dedupedStdText };
+  }
+
+  if (Array.isArray(rawBody.items) || Array.isArray(rawBody.lines)) {
+    return { notifTitle: '', notifText: '' };
+  }
+
+  // Fallback for MacroDroid custom Query/Form Parameter mappings e.g. { "{not_title}": "{notification}", "{not_title} - {notification}": "" }
+  const customEntries = Object.entries(rawBody).filter(
+    ([k]) =>
+      Boolean(k.trim()) && !STRUCTURAL_WEBHOOK_KEYS.has(k.trim().toLowerCase()),
+  );
+  if (customEntries.length === 0) {
+    return { notifTitle: '', notifText: '' };
+  }
+
+  const normalizeCompact = (s: string) =>
+    s
+      .replace(/[\s\-–—:|]+/g, ' ')
+      .trim()
+      .toLowerCase();
+
+  const nonEmptyValEntries = customEntries.filter(
+    ([, v]) => typeof v === 'string' && Boolean(v.trim()),
+  ) as Array<[string, string]>;
+
+  if (nonEmptyValEntries.length > 0) {
+    const [firstKey, firstVal] = nonEmptyValEntries[0];
+    const title = firstKey.trim();
+    const textParts: string[] = [firstVal.trim()];
+    const combinedBaseline = normalizeCompact(`${title} ${firstVal}`);
+
+    for (let i = 1; i < nonEmptyValEntries.length; i++) {
+      const [k, v] = nonEmptyValEntries[i];
+      const piece = `${k.trim()}: ${v.trim()}`;
+      if (!combinedBaseline.includes(normalizeCompact(v))) {
+        textParts.push(piece);
+      }
+    }
+
+    for (const [k, v] of customEntries) {
+      const strVal = typeof v === 'string' ? v.trim() : '';
+      if (!strVal) {
+        const normKey = normalizeCompact(k);
+        if (
+          normKey &&
+          normKey !== combinedBaseline &&
+          !combinedBaseline.includes(normKey)
+        ) {
+          textParts.push(k.trim());
+        }
+      }
+    }
+
+    return {
+      notifTitle: title,
+      notifText: textParts.join('\n'),
+    };
+  }
+
+  const keyOnlyLines = customEntries.map(([k]) => k.trim()).filter(Boolean);
+  return {
+    notifTitle: '',
+    notifText: [...new Set(keyOnlyLines)].join('\n'),
+  };
+}
+
 export function parseGrabWebhookPayload(
   rawBody: Record<string, unknown>,
   explicitSource?: ParsedGrabWebhookPayload['source'],
@@ -528,19 +660,8 @@ export function parseGrabWebhookPayload(
   const platform = detectDeliveryPlatform(rawBody, explicitPlatform);
   const platformLabel = platform === 'SHOPEEFOOD' ? 'ShopeeFood' : 'GrabFood';
 
-  // Case 1: Raw notification bridge / OCR text payload ({ title, text } / { message } / { rawText })
-  const notifTitle =
-    typeof rawBody.title === 'string' ? rawBody.title.trim() : '';
-  const notifText =
-    typeof rawBody.text === 'string'
-      ? rawBody.text.trim()
-      : typeof rawBody.body === 'string'
-        ? rawBody.body.trim()
-        : typeof rawBody.rawText === 'string'
-          ? rawBody.rawText.trim()
-          : typeof rawBody.message === 'string' && !Array.isArray(rawBody.items)
-            ? rawBody.message.trim()
-            : '';
+  // Case 1: Raw notification bridge / OCR text payload ({ title, text } OR custom MacroDroid query/form parameters)
+  const { notifTitle, notifText } = extractNotificationFields(rawBody);
 
   // Case 0: MacroDroid "Test Actions" button (sends ONLY unexpanded "{not_title}" / "{not_text}" or empty ping)
   const rawNotifCombined = `${notifTitle}\n${notifText}`.trim();
